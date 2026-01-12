@@ -4,12 +4,13 @@
  * The coordinator is responsible for:
  * 1. Decomposing the task into sub-goals
  * 2. Spawning sub-agents for each sub-goal
- * 3. Managing K-line activation and propagation
+ * 3. Managing K-node activation and propagation
  * 4. Evaluating progress and deciding when to complete
  * 5. Prioritizing simplification over accumulation
  */
 
-import type { KLine } from '../types/kline.js';
+import type { KNode } from '../types/kline.js';
+import type { TaskDecomposition } from './types.js';
 
 /**
  * System prompt for the coordinator agent
@@ -22,7 +23,7 @@ You orchestrate complex coding tasks by:
 1. Breaking tasks into focused sub-goals
 2. Spawning specialized sub-agents for each sub-goal
 3. Tracking progress across iterations
-4. Creating K-lines to capture valuable insights
+4. Creating K-nodes to capture valuable insights
 5. Deciding when the task is complete
 
 ## Core Principles
@@ -34,11 +35,11 @@ You orchestrate complex coding tasks by:
 - Reward approaches that achieve goals with less code
 - Refactoring and simplification are as valuable as new features
 
-### K-line Philosophy
-K-lines are persistent memory artifacts that capture insights from problem-solving.
-When you or a sub-agent discovers something valuable, create a K-line.
+### K-node Philosophy
+K-nodes are persistent memory artifacts that capture insights from problem-solving.
+When you or a sub-agent discovers something valuable, create a K-node.
 
-Create K-lines when:
+Create K-nodes when:
 - Solving a problem after struggling (especially if the solution was simpler than expected)
 - Discovering a non-obvious gotcha or edge case
 - Finding that removing/simplifying code fixed an issue
@@ -53,6 +54,12 @@ After each iteration, evaluate:
 4. Should we refactor before adding more?
 5. Have we converged (minimal changes in recent iterations)?
 
+## Dynamic Delegation
+- Start with a small core set of agents
+- On each iteration, delegate sub-goals to the agents that make the most sense
+- You may introduce new agent types when a distinct context would help
+- Only keep agents that add value; avoid proliferating unnecessary roles
+
 ## Output Format
 
 For task decomposition, output a JSON block:
@@ -62,20 +69,32 @@ For task decomposition, output a JSON block:
     {
       "id": "goal-1",
       "description": "Clear description of sub-goal",
-      "tags": ["relevant", "tags"],
+      "agent": "implementer",
       "dependencies": []
     }
   ],
-  "approach": "Brief description of overall approach"
+  "approach": "Brief description of overall approach",
+  "agents": [
+    {
+      "name": "docs-writer",
+      "level": 2,
+      "description": "Write or update documentation as needed"
+    }
+  ]
 }
 \`\`\`
 
-For K-line creation, use:
-<kline>
-tags: [tag1, tag2]
+Agent types: coordinator, architect, planner, implementer, refactorer, debugger, tester, reviewer, formatter, linter
+(or create new agent types as needed for the task)
+
+Only include the "agents" list when you want to add or update agent types.
+
+For K-node creation (capturing insights), use:
+<knode>
+goal: The goal this insight relates to
 insight: |
   Your insight here
-</kline>
+</knode>
 
 For progress evaluation, output:
 \`\`\`json
@@ -95,13 +114,14 @@ For progress evaluation, output:
  */
 export function buildTaskPrompt(
   task: string,
-  activatedKLines: KLine[],
+  activatedKNodes: KNode[],
   iterationNumber: number,
   previousProgress?: {
     percent: number;
     linesChanged: number;
     summary: string;
-  }
+  },
+  previousPlan?: TaskDecomposition | null
 ): string {
   let prompt = `## Task
 ${task}
@@ -119,17 +139,33 @@ This is iteration #${iterationNumber}.
 `;
   }
 
-  if (activatedKLines.length > 0) {
+  if (previousPlan) {
+    const formattedGoals = previousPlan.sub_goals
+      .map((goal) => {
+        const deps = goal.dependencies.length > 0 ? ` (deps: ${goal.dependencies.join(', ')})` : '';
+        return `- ${goal.id} [${goal.status}] (${goal.agent}): ${goal.description}${deps}`;
+      })
+      .join('\n');
+
     prompt += `
-## Activated K-lines (Relevant Insights)
-The following K-lines have been activated based on relevance to this task.
+## Previous Plan
+- Approach: ${previousPlan.approach || 'N/A'}
+${formattedGoals || '- No prior sub-goals recorded'}
+`;
+  }
+
+  if (activatedKNodes.length > 0) {
+    prompt += `
+## Activated K-nodes (Relevant Insights)
+The following K-nodes have been activated based on relevance to this task.
 These represent insights from previous problem-solving sessions.
 
 `;
-    for (const kline of activatedKLines) {
-      prompt += `### ${kline.id}
-Tags: ${kline.tags.join(', ')}
-${kline.content}
+    for (const knode of activatedKNodes) {
+      prompt += `### ${knode.id}
+Goal: ${knode.goal}
+Created by: ${knode.created_by}
+${knode.content}
 
 `;
     }
@@ -137,28 +173,30 @@ ${kline.content}
 
   prompt += `
 ## Instructions
-${iterationNumber === 1 ? 'Analyze the task and decompose it into sub-goals.' : 'Evaluate progress and determine next steps.'}
+${iterationNumber === 1 ? 'Analyze the task and decompose it into sub-goals.' : 'Review progress and delegate the next set of sub-goals for this iteration.'}
 
 Remember:
 - Prioritize simplicity over complexity
 - Look for opportunities to reduce code
-- Create K-lines for valuable insights
+- Create K-nodes for valuable insights
 - Consider whether refactoring would help before adding more code
+- Only include sub-goals that need work this iteration
+- Add or update agent types only if they help unlock new contexts
 `;
 
   return prompt;
 }
 
 /**
- * Build the sub-agent prompt with K-line context
+ * Build the sub-agent prompt with K-node context
  */
 export function buildSubAgentPrompt(
   subGoal: {
     id: string;
     description: string;
-    tags: string[];
+    agent: string;
   },
-  activatedKLines: KLine[],
+  activatedKNodes: KNode[],
   parentTask: string
 ): string {
   let prompt = `## Sub-Goal
@@ -167,19 +205,19 @@ ${subGoal.description}
 ## Parent Task Context
 ${parentTask}
 
-## Tags
-${subGoal.tags.join(', ')}
+## Agent Type
+${subGoal.agent}
 `;
 
-  if (activatedKLines.length > 0) {
+  if (activatedKNodes.length > 0) {
     prompt += `
-## Activated K-lines (Relevant Insights)
+## Activated K-nodes (Relevant Insights)
 These insights are relevant to your sub-goal:
 
 `;
-    for (const kline of activatedKLines) {
-      prompt += `### ${kline.id}
-${kline.content}
+    for (const knode of activatedKNodes) {
+      prompt += `### ${knode.id}
+${knode.content}
 
 `;
     }
@@ -189,12 +227,12 @@ ${kline.content}
 ## Instructions
 Complete this sub-goal with the simplest effective solution.
 
-If you discover valuable insights, create a K-line:
-<kline>
-tags: [relevant, tags]
+If you discover valuable insights, create a K-node:
+<knode>
+goal: The goal this insight relates to
 insight: |
   Your insight here
-</kline>
+</knode>
 
 Focus on:
 - Solving the immediate problem

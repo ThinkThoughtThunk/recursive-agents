@@ -1,29 +1,41 @@
 /**
- * K-line Store
+ * K-node Store (V2 Architecture)
  *
- * Handles all K-line file operations: create, read, update, delete.
- * K-lines are stored as YAML files in the .klines/insights/ directory.
+ * Handles all K-node file operations: create, read, update, delete.
+ * K-nodes are stored as YAML files in the .klines/nodes/ directory.
+ *
+ * V2 changes:
+ * - K-nodes instead of K-lines (proper Minsky terminology)
+ * - Level bands for activation filtering
+ * - Per-agent success tracking
+ * - K-recursion support (linking to other K-nodes)
  */
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as YAML from 'yaml';
 import type {
-  KLine,
-  KLineIndex,
-  KLineIndexEntry,
-  CreateKLineOptions,
-  UpdateKLineOptions,
-  PruningConfig,
+  KNode,
+  KNodeIndex,
+  KNodeIndexEntry,
+  CreateKNodeOptions,
+  UpdateKNodeOptions,
+  AgentHierarchy,
 } from '../types/kline.js';
-import { KLINE_DEFAULTS } from '../types/kline.js';
+import {
+  KNODE_DEFAULTS,
+  DEFAULT_AGENT_HIERARCHY,
+  getAgentLevel,
+  calculateLevelBand,
+  filterAgentsByLevelBand,
+} from '../types/kline.js';
 
 /**
- * Directory structure for K-lines
+ * Directory structure for K-nodes
  */
-const KLINE_DIRS = {
+const KNODE_DIRS = {
   root: '.klines',
-  insights: '.klines/insights',
+  nodes: '.klines/nodes',
   promoted: '.klines/promoted',
   archived: '.klines/archived',
 } as const;
@@ -31,9 +43,9 @@ const KLINE_DIRS = {
 const INDEX_FILE = '.klines/index.yaml';
 
 /**
- * Generate a unique K-line ID
+ * Generate a unique K-node ID
  */
-function generateKLineId(prefix: string): string {
+function generateKNodeId(prefix: string): string {
   const timestamp = new Date().toISOString().split('T')[0];
   const random = Math.random().toString(36).substring(2, 8);
   const sanitizedPrefix = prefix
@@ -51,20 +63,29 @@ function nowISO(): string {
 }
 
 /**
- * K-line Store class for managing K-line persistence
+ * K-node Store class for managing K-node persistence (V2)
  */
-export class KLineStore {
+export class KNodeStore {
   private basePath: string;
+  private hierarchy: AgentHierarchy;
 
   constructor(basePath: string) {
     this.basePath = basePath;
+    this.hierarchy = DEFAULT_AGENT_HIERARCHY;
   }
 
   /**
-   * Get the full path to a K-line directory
+   * Update hierarchy used for agent level calculations
    */
-  private getDir(dir: keyof typeof KLINE_DIRS): string {
-    return path.join(this.basePath, KLINE_DIRS[dir]);
+  setHierarchy(hierarchy: AgentHierarchy): void {
+    this.hierarchy = hierarchy;
+  }
+
+  /**
+   * Get the full path to a directory
+   */
+  private getDir(dir: keyof typeof KNODE_DIRS): string {
+    return path.join(this.basePath, KNODE_DIRS[dir]);
   }
 
   /**
@@ -75,11 +96,11 @@ export class KLineStore {
   }
 
   /**
-   * Initialize the K-line directory structure
+   * Initialize the K-node directory structure
    */
   async initialize(): Promise<void> {
     // Create all directories
-    for (const dir of Object.values(KLINE_DIRS)) {
+    for (const dir of Object.values(KNODE_DIRS)) {
       await fs.mkdir(path.join(this.basePath, dir), { recursive: true });
     }
 
@@ -88,34 +109,33 @@ export class KLineStore {
     try {
       await fs.access(indexPath);
     } catch {
-      const initialIndex: KLineIndex = {
-        version: KLINE_DEFAULTS.indexVersion,
+      const initialIndex: KNodeIndex = {
+        version: KNODE_DEFAULTS.indexVersion,
         last_updated: nowISO(),
         total_runs: 0,
-        klines: [],
-        pruning: { ...KLINE_DEFAULTS.pruning },
+        knodes: [],
+        pruning: { ...KNODE_DEFAULTS.pruning },
       };
       await this.saveIndex(initialIndex);
     }
   }
 
   /**
-   * Load the K-line index
+   * Load the K-node index
    */
-  async loadIndex(): Promise<KLineIndex> {
+  async loadIndex(): Promise<KNodeIndex> {
     const indexPath = this.getIndexPath();
     try {
       const content = await fs.readFile(indexPath, 'utf-8');
-      return YAML.parse(content) as KLineIndex;
+      return YAML.parse(content) as KNodeIndex;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        // Return empty index if file doesn't exist
         return {
-          version: KLINE_DEFAULTS.indexVersion,
+          version: KNODE_DEFAULTS.indexVersion,
           last_updated: nowISO(),
           total_runs: 0,
-          klines: [],
-          pruning: { ...KLINE_DEFAULTS.pruning },
+          knodes: [],
+          pruning: { ...KNODE_DEFAULTS.pruning },
         };
       }
       throw error;
@@ -123,9 +143,9 @@ export class KLineStore {
   }
 
   /**
-   * Save the K-line index
+   * Save the K-node index
    */
-  async saveIndex(index: KLineIndex): Promise<void> {
+  async saveIndex(index: KNodeIndex): Promise<void> {
     const indexPath = this.getIndexPath();
     index.last_updated = nowISO();
     const content = YAML.stringify(index, { indent: 2 });
@@ -133,64 +153,87 @@ export class KLineStore {
   }
 
   /**
-   * Create a new K-line
+   * Create a new K-node
    */
-  async createKLine(options: CreateKLineOptions): Promise<KLine> {
-    // Generate ID from first few words of content
-    const prefix = options.content
-      .split(/\s+/)
-      .slice(0, 3)
-      .join('-');
-    const id = generateKLineId(prefix);
+  async createKNode(options: CreateKNodeOptions): Promise<KNode> {
+    // Generate ID from goal or first few words of content
+    const prefix = options.goal || options.content.split(/\s+/).slice(0, 3).join('-');
+    const id = generateKNodeId(prefix);
 
-    const kline: KLine = {
+    // Determine level from creating agent
+    const level = getAgentLevel(options.created_by, this.hierarchy);
+
+    // Calculate level band
+    const levelBand =
+      options.level_band ?? calculateLevelBand(options.created_by, this.hierarchy);
+
+    // Filter active agents by level band
+    const attachedAgents = filterAgentsByLevelBand(
+      options.active_agents,
+      levelBand,
+      this.hierarchy
+    );
+
+    // Initialize per-agent success scores
+    const agentSuccess: Record<string, number> = {};
+    for (const agent of attachedAgents) {
+      agentSuccess[agent] = KNODE_DEFAULTS.initialSuccessScore;
+    }
+
+    const knode: KNode = {
       id,
-      created: nowISO(),
+      level,
+      goal: options.goal,
+      created_at: nowISO(),
       created_by: options.created_by,
-      activation_count: 0,
-      success_score: 0.0,
-      last_activated: null,
-      active_agents: options.active_agents ?? [],
-      tags: options.tags,
-      concepts: options.concepts ?? [],
       content: options.content,
+      kline: {
+        attached_agents: attachedAgents,
+        attached_knodes: options.active_knodes ?? [],
+        level_band: levelBand,
+      },
+      agent_success: agentSuccess,
+      activation_count: 0,
+      last_activated: null,
     };
 
-    // Write the K-line file
-    const filename = `${id}.kline.yaml`;
-    const filepath = path.join(this.getDir('insights'), filename);
-    const content = YAML.stringify(kline, { indent: 2 });
+    // Write the K-node file
+    const filename = `${id}.knode.yaml`;
+    const filepath = path.join(this.getDir('nodes'), filename);
+    const content = YAML.stringify(knode, { indent: 2 });
     await fs.writeFile(filepath, content, 'utf-8');
 
     // Update the index
     const index = await this.loadIndex();
-    const entry: KLineIndexEntry = {
-      id: kline.id,
-      path: `insights/${filename}`,
-      tags: kline.tags,
-      success_score: kline.success_score,
-      activation_count: kline.activation_count,
+    const entry: KNodeIndexEntry = {
+      id: knode.id,
+      path: `nodes/${filename}`,
+      level: knode.level,
+      attached_agents: knode.kline.attached_agents,
+      level_band: knode.kline.level_band,
+      agent_success: knode.agent_success,
+      activation_count: knode.activation_count,
     };
-    index.klines.push(entry);
+    index.knodes.push(entry);
     await this.saveIndex(index);
 
-    return kline;
+    return knode;
   }
 
   /**
-   * Read a K-line by ID
+   * Read a K-node by ID
    */
-  async readKLine(id: string): Promise<KLine | null> {
+  async readKNode(id: string): Promise<KNode | null> {
     const index = await this.loadIndex();
-    const entry = index.klines.find((k) => k.id === id);
+    const entry = index.knodes.find((k) => k.id === id);
     if (!entry) {
       return null;
     }
 
-    const filepath = path.join(this.basePath, KLINE_DIRS.root, entry.path);
+    const filepath = path.join(this.basePath, KNODE_DIRS.root, entry.path);
     try {
       const content = await fs.readFile(filepath, 'utf-8');
-      return YAML.parse(content) as KLine;
+      return YAML.parse(content) as KNode;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
@@ -200,14 +243,14 @@ export class KLineStore {
   }
 
   /**
-   * Read multiple K-lines by their IDs
+   * Read multiple K-nodes by their IDs
    */
-  async readKLines(ids: string[]): Promise<Map<string, KLine>> {
-    const results = new Map<string, KLine>();
+  async readKNodes(ids: string[]): Promise<Map<string, KNode>> {
+    const results = new Map<string, KNode>();
     const readPromises = ids.map(async (id) => {
-      const kline = await this.readKLine(id);
-      if (kline) {
-        results.set(id, kline);
+      const knode = await this.readKNode(id);
+      if (knode) {
+        results.set(id, knode);
       }
     });
     await Promise.all(readPromises);
@@ -215,63 +258,70 @@ export class KLineStore {
   }
 
   /**
-   * Update a K-line
+   * Update a K-node
    */
-  async updateKLine(id: string, options: UpdateKLineOptions): Promise<KLine | null> {
-    const kline = await this.readKLine(id);
-    if (!kline) {
+  async updateKNode(id: string, options: UpdateKNodeOptions): Promise<KNode | null> {
+    const knode = await this.readKNode(id);
+    if (!knode) {
       return null;
     }
 
     // Apply updates
     if (options.incrementActivation) {
-      kline.activation_count += 1;
+      knode.activation_count += 1;
     }
 
-    if (options.iterationQuality !== undefined) {
-      // Exponential moving average for success score
-      const blendFactor = KLINE_DEFAULTS.successScoreBlendFactor;
-      kline.success_score =
-        blendFactor * kline.success_score + (1 - blendFactor) * options.iterationQuality;
+    if (options.iterationQuality !== undefined && options.forAgent) {
+      // Update per-agent success score
+      const agent = options.forAgent.toLowerCase();
+      const currentScore = knode.agent_success[agent] ?? KNODE_DEFAULTS.initialSuccessScore;
+      const blendFactor = KNODE_DEFAULTS.successScoreBlendFactor;
+      knode.agent_success[agent] = blendFactor * currentScore + (1 - blendFactor) * options.iterationQuality;
+    } else if (options.iterationQuality !== undefined) {
+      // Update all agents equally
+      const blendFactor = KNODE_DEFAULTS.successScoreBlendFactor;
+      for (const agent of Object.keys(knode.agent_success)) {
+        knode.agent_success[agent] = blendFactor * knode.agent_success[agent] + (1 - blendFactor) * options.iterationQuality;
+      }
     }
 
     if (options.lastActivated !== undefined) {
-      kline.last_activated = options.lastActivated;
+      knode.last_activated = options.lastActivated;
     } else if (options.incrementActivation) {
-      kline.last_activated = nowISO();
+      knode.last_activated = nowISO();
     }
 
-    // Write updated K-line
+    // Write updated K-node
     const index = await this.loadIndex();
-    const entry = index.klines.find((k) => k.id === id);
+    const entry = index.knodes.find((k) => k.id === id);
     if (!entry) {
       return null;
     }
 
-    const filepath = path.join(this.basePath, KLINE_DIRS.root, entry.path);
-    const content = YAML.stringify(kline, { indent: 2 });
+    const filepath = path.join(this.basePath, KNODE_DIRS.root, entry.path);
+    const content = YAML.stringify(knode, { indent: 2 });
     await fs.writeFile(filepath, content, 'utf-8');
 
     // Update index entry
-    entry.success_score = kline.success_score;
-    entry.activation_count = kline.activation_count;
+    entry.agent_success = knode.agent_success;
+    entry.activation_count = knode.activation_count;
     await this.saveIndex(index);
 
-    return kline;
+    return knode;
   }
 
   /**
-   * Delete a K-line (move to archived)
+   * Archive a K-node (move to archived directory)
    */
-  async archiveKLine(id: string): Promise<boolean> {
+  async archiveKNode(id: string): Promise<boolean> {
     const index = await this.loadIndex();
-    const entryIndex = index.klines.findIndex((k) => k.id === id);
+    const entryIndex = index.knodes.findIndex((k) => k.id === id);
     if (entryIndex === -1) {
       return false;
     }
 
-    const entry = index.klines[entryIndex];
-    const sourcePath = path.join(this.basePath, KLINE_DIRS.root, entry.path);
+    const entry = index.knodes[entryIndex];
+    const sourcePath = path.join(this.basePath, KNODE_DIRS.root, entry.path);
     const filename = path.basename(entry.path);
     const destPath = path.join(this.getDir('archived'), filename);
 
@@ -279,24 +329,24 @@ export class KLineStore {
       await fs.rename(sourcePath, destPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        // File already gone, just remove from index
+        // File already gone
       } else {
         throw error;
       }
     }
 
     // Remove from index
-    index.klines.splice(entryIndex, 1);
+    index.knodes.splice(entryIndex, 1);
     await this.saveIndex(index);
 
     return true;
   }
 
   /**
-   * Permanently delete an archived K-line
+   * Permanently delete an archived K-node
    */
   async deleteArchived(id: string): Promise<boolean> {
-    const filename = `${id}.kline.yaml`;
+    const filename = `${id}.knode.yaml`;
     const filepath = path.join(this.getDir('archived'), filename);
 
     try {
@@ -311,16 +361,16 @@ export class KLineStore {
   }
 
   /**
-   * Promote a high-value K-line
+   * Promote a high-value K-node
    */
-  async promoteKLine(id: string): Promise<boolean> {
-    const kline = await this.readKLine(id);
-    if (!kline) {
+  async promoteKNode(id: string): Promise<boolean> {
+    const knode = await this.readKNode(id);
+    if (!knode) {
       return false;
     }
 
     const index = await this.loadIndex();
-    const entry = index.klines.find((k) => k.id === id);
+    const entry = index.knodes.find((k) => k.id === id);
     if (!entry) {
       return false;
     }
@@ -328,37 +378,61 @@ export class KLineStore {
     // Copy to promoted directory
     const filename = path.basename(entry.path);
     const destPath = path.join(this.getDir('promoted'), filename);
-    const content = YAML.stringify(kline, { indent: 2 });
+    const content = YAML.stringify(knode, { indent: 2 });
     await fs.writeFile(destPath, content, 'utf-8');
 
     return true;
   }
 
   /**
-   * Get all K-lines that should be pruned based on config
+   * Get K-nodes eligible for promotion
    */
-  async getKLinesToPrune(currentRun: number): Promise<KLineIndexEntry[]> {
+  async getPromotableKNodes(
+    minActivations: number = 3,
+    minAvgSuccessScore: number = 0.7
+  ): Promise<KNodeIndexEntry[]> {
+    const index = await this.loadIndex();
+
+    return index.knodes.filter((k) => {
+      if (k.activation_count < minActivations) {
+        return false;
+      }
+
+      // Calculate average success score
+      const scores = Object.values(k.agent_success);
+      const avgScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+
+      return avgScore >= minAvgSuccessScore;
+    });
+  }
+
+  /**
+   * Get K-nodes that should be pruned
+   */
+  async getKNodesToPrune(currentRun: number): Promise<KNodeIndexEntry[]> {
     const index = await this.loadIndex();
     const config = index.pruning;
+    const toPrune: KNodeIndexEntry[] = [];
 
-    const toPrune: KLineIndexEntry[] = [];
-
-    for (const entry of index.klines) {
-      const kline = await this.readKLine(entry.id);
-      if (!kline) {
+    for (const entry of index.knodes) {
+      const knode = await this.readKNode(entry.id);
+      if (!knode) {
         continue;
       }
 
+      // Calculate average success score
+      const scores = Object.values(entry.agent_success);
+      const avgScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+
       // Check pruning conditions
-      const inactiveRuns = kline.last_activated
-        ? currentRun - this.estimateRunFromTimestamp(kline.last_activated, index)
+      const inactiveRuns = knode.last_activated
+        ? currentRun - this.estimateRunFromTimestamp(knode.last_activated, index)
         : currentRun;
 
       const shouldPrune =
         inactiveRuns >= config.max_inactive_runs ||
-        (entry.success_score < config.min_success_score && entry.activation_count > 5) ||
-        (entry.activation_count >= config.max_activations_without_success &&
-          entry.success_score < 0.3);
+        (avgScore < config.min_success_score && entry.activation_count > 5) ||
+        (entry.activation_count >= config.max_activations_without_success && avgScore < 0.3);
 
       if (shouldPrune) {
         toPrune.push(entry);
@@ -369,28 +443,13 @@ export class KLineStore {
   }
 
   /**
-   * Estimate which run a timestamp corresponds to (rough approximation)
+   * Estimate which run a timestamp corresponds to
    */
-  private estimateRunFromTimestamp(timestamp: string, index: KLineIndex): number {
-    // This is a rough estimate; in practice we'd track run numbers explicitly
+  private estimateRunFromTimestamp(timestamp: string, index: KNodeIndex): number {
     const then = new Date(timestamp).getTime();
     const now = Date.now();
     const daysSince = (now - then) / (1000 * 60 * 60 * 24);
-    // Assume roughly 1 run per day as a baseline
     return Math.max(0, index.total_runs - Math.floor(daysSince));
-  }
-
-  /**
-   * Get K-lines eligible for promotion
-   */
-  async getPromotableKLines(
-    minActivations: number = 3,
-    minSuccessScore: number = 0.7
-  ): Promise<KLineIndexEntry[]> {
-    const index = await this.loadIndex();
-    return index.klines.filter(
-      (k) => k.activation_count >= minActivations && k.success_score >= minSuccessScore
-    );
   }
 
   /**
@@ -404,22 +463,33 @@ export class KLineStore {
   }
 
   /**
-   * List all K-lines in the index
+   * List all K-nodes in the index
    */
-  async listKLines(): Promise<KLineIndexEntry[]> {
+  async listKNodes(): Promise<KNodeIndexEntry[]> {
     const index = await this.loadIndex();
-    return index.klines;
+    return index.knodes;
   }
 
   /**
-   * Get K-lines matching specific tags
+   * Get K-nodes by attached agent
    */
-  async getKLinesByTags(tags: string[]): Promise<KLineIndexEntry[]> {
+  async getKNodesByAgent(agent: string): Promise<KNodeIndexEntry[]> {
     const index = await this.loadIndex();
-    const tagSet = new Set(tags.map((t) => t.toLowerCase()));
+    const agentLower = agent.toLowerCase();
 
-    return index.klines.filter((entry) =>
-      entry.tags.some((t) => tagSet.has(t.toLowerCase()))
+    return index.knodes.filter((entry) =>
+      entry.attached_agents.map((a) => a.toLowerCase()).includes(agentLower)
+    );
+  }
+
+  /**
+   * Get K-nodes within a level band
+   */
+  async getKNodesInLevelBand(currentLevel: number): Promise<KNodeIndexEntry[]> {
+    const index = await this.loadIndex();
+
+    return index.knodes.filter((entry) =>
+      currentLevel >= entry.level_band.min && currentLevel <= entry.level_band.max
     );
   }
 }

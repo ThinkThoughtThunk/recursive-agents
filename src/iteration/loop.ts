@@ -2,7 +2,7 @@
  * Iteration Loop
  *
  * Manages the recursive execution loop:
- * 1. Initialize K-line store
+ * 1. Initialize K-node store
  * 2. Run coordinator to decompose task
  * 3. Execute sub-agents for sub-goals
  * 4. Evaluate progress
@@ -16,11 +16,16 @@ import type {
   IterationChanges,
   TaskDecomposition,
   ProgressEvaluation,
-  ExtractedKLineInsight,
+  ExtractedKNodeInsight,
+  AgentDefinition,
 } from '../coordinator/types.js';
-import { KLineStore } from '../klines/store.js';
-import { selectKLinesPhase1 } from '../scoring/activation.js';
-import type { KLine, KLineIndexEntry } from '../types/kline.js';
+import { KNodeStore } from '../klines/store.js';
+import {
+  createAgentHierarchyManager,
+  type AgentHierarchyManager,
+} from '../klines/agents.js';
+import { selectKNodesBasic } from '../scoring/activation.js';
+import type { KNode, KNodeIndexEntry } from '../types/kline.js';
 
 /**
  * Agent executor interface - to be implemented by actual Claude integration
@@ -110,10 +115,11 @@ export function createRunState(task: string): RunState {
  */
 export class IterationLoop {
   private config: RecursivelyConfig;
-  private store: KLineStore;
+  private store: KNodeStore;
   private agentExecutor: AgentExecutor;
   private gitOps: GitOps;
   private state: RunState;
+  private agentHierarchy: AgentHierarchyManager | null;
 
   constructor(
     config: RecursivelyConfig,
@@ -121,10 +127,11 @@ export class IterationLoop {
     gitOps: GitOps
   ) {
     this.config = config;
-    this.store = new KLineStore(config.projectRoot);
+    this.store = new KNodeStore(config.projectRoot);
     this.agentExecutor = agentExecutor;
     this.gitOps = gitOps;
     this.state = createRunState(config.task);
+    this.agentHierarchy = null;
   }
 
   /**
@@ -140,71 +147,115 @@ export class IterationLoop {
   async initialize(): Promise<void> {
     await this.store.initialize();
     await this.store.incrementRunCount();
+    this.agentHierarchy = await createAgentHierarchyManager(this.config.projectRoot);
+    this.store.setHierarchy(this.agentHierarchy.getHierarchy());
   }
 
   /**
-   * Select and load K-lines relevant to a task/sub-goal
+   * Select and load K-nodes relevant to a task/sub-goal
    */
-  async activateKLines(
+  async activateKNodes(
     description: string,
-    additionalTags: string[] = []
-  ): Promise<KLine[]> {
-    const entries = await this.store.listKLines();
+    currentAgent?: string
+  ): Promise<KNode[]> {
+    const entries = await this.store.listKNodes();
+    const hierarchy = this.agentHierarchy?.getHierarchy();
+    const currentLevel = currentAgent
+      ? this.agentHierarchy?.getAgentLevel(currentAgent)
+      : undefined;
 
-    // Combine description with additional tags for better matching
-    const searchText = `${description} ${additionalTags.join(' ')}`;
-    const activation = selectKLinesPhase1(entries, searchText, {
-      maxKLines: this.config.verbose ? 10 : 5,
+    const activation = selectKNodesBasic(entries, description, currentAgent, {
+      maxKNodes: this.config.verbose ? 10 : 5,
+      currentLevel,
+      hierarchy,
     });
 
-    // Load full K-line content for selected entries
-    const klines: KLine[] = [];
+    // Load full K-node content for selected entries
+    const knodes: KNode[] = [];
     for (const scored of activation.selected) {
-      const kline = await this.store.readKLine(scored.kline.id);
-      if (kline) {
+      const knode = await this.store.readKNode(scored.knode.id);
+      if (knode) {
         // Update activation count
-        await this.store.updateKLine(kline.id, {
+        await this.store.updateKNode(knode.id, {
           incrementActivation: true,
         });
-        klines.push(kline);
+        knodes.push(knode);
       }
     }
 
-    return klines;
+    return knodes;
   }
 
   /**
-   * Create K-lines from extracted insights
+   * Update agent hierarchy with new definitions
    */
-  async createKLinesFromInsights(
-    insights: ExtractedKLineInsight[]
+  async updateAgentHierarchy(definitions: AgentDefinition[] = []): Promise<void> {
+    if (!this.agentHierarchy || definitions.length === 0) {
+      return;
+    }
+
+    let updated = false;
+
+    for (const def of definitions) {
+      const name = def.name?.trim();
+      if (!name) {
+        continue;
+      }
+
+      const level = Number.isFinite(def.level) ? def.level : 3;
+      const normalizedLevel = Math.min(5, Math.max(1, Math.round(level)));
+      this.agentHierarchy.setAgent(name, normalizedLevel, def.description);
+      updated = true;
+    }
+
+    if (updated) {
+      await this.agentHierarchy.save();
+      this.store.setHierarchy(this.agentHierarchy.getHierarchy());
+    }
+  }
+
+  /**
+   * Create K-nodes from extracted insights
+   */
+  async createKNodesFromInsights(
+    insights: ExtractedKNodeInsight[]
   ): Promise<string[]> {
     const createdIds: string[] = [];
 
     for (const insight of insights) {
-      const kline = await this.store.createKLine({
+      const knode = await this.store.createKNode({
         created_by: insight.createdBy,
-        tags: insight.tags,
+        goal: insight.goal,
         content: insight.insight,
+        active_agents: insight.activeAgents,
       });
-      createdIds.push(kline.id);
+      createdIds.push(knode.id);
     }
 
     return createdIds;
   }
 
   /**
-   * Update K-line success scores based on iteration quality
+   * Update K-node success scores based on iteration quality
    */
-  async updateKLineScores(
+  async updateKNodeScores(
     activatedIds: string[],
-    iterationQuality: number
+    iterationQuality: number,
+    forAgent?: string
   ): Promise<void> {
     for (const id of activatedIds) {
-      await this.store.updateKLine(id, {
+      await this.store.updateKNode(id, {
         iterationQuality,
+        forAgent,
       });
     }
+  }
+
+  /**
+   * Read a K-node by ID
+   */
+  async readKNode(id: string): Promise<KNode | null> {
+    return this.store.readKNode(id);
   }
 
   /**
@@ -284,8 +335,8 @@ export class IterationLoop {
   recordIteration(
     changes: IterationChanges,
     evaluation: ProgressEvaluation,
-    klinesCreated: string[],
-    klinesActivated: string[],
+    knodesCreated: string[],
+    knodesActivated: string[],
     subGoalsWorked: string[]
   ): void {
     const cost = estimateIterationCost(
@@ -299,8 +350,8 @@ export class IterationLoop {
       completedAt: new Date().toISOString(),
       changes,
       evaluation,
-      klinesCreated,
-      klinesActivated,
+      knodesCreated,
+      knodesActivated,
       subGoalsWorked,
       estimatedCost: cost,
     };
@@ -341,30 +392,30 @@ export class IterationLoop {
   }
 
   /**
-   * Get K-lines eligible for promotion at end of run
+   * Get K-nodes eligible for promotion at end of run
    */
-  async getPromotableKLines(): Promise<KLineIndexEntry[]> {
-    return this.store.getPromotableKLines(3, 0.7);
+  async getPromotableKNodes(): Promise<KNodeIndexEntry[]> {
+    return this.store.getPromotableKNodes(3, 0.7);
   }
 
   /**
-   * Promote high-value K-lines
+   * Promote high-value K-nodes
    */
-  async promoteKLines(ids: string[]): Promise<void> {
+  async promoteKNodes(ids: string[]): Promise<void> {
     for (const id of ids) {
-      await this.store.promoteKLine(id);
+      await this.store.promoteKNode(id);
     }
   }
 
   /**
-   * Prune low-value K-lines
+   * Prune low-value K-nodes
    */
-  async pruneKLines(): Promise<string[]> {
-    const toPrune = await this.store.getKLinesToPrune(this.state.currentIteration);
+  async pruneKNodes(): Promise<string[]> {
+    const toPrune = await this.store.getKNodesToPrune(this.state.currentIteration);
     const prunedIds: string[] = [];
 
     for (const entry of toPrune) {
-      const archived = await this.store.archiveKLine(entry.id);
+      const archived = await this.store.archiveKNode(entry.id);
       if (archived) {
         prunedIds.push(entry.id);
       }
@@ -407,9 +458,9 @@ ${lastEval?.is_complete ? '- Task marked complete' : ''}
     summary += `
 **Net change:** ${totalAdded - totalRemoved > 0 ? '+' : ''}${totalAdded - totalRemoved} lines
 
-### K-lines
-- Created: ${state.iterations.reduce((sum, i) => sum + i.klinesCreated.length, 0)}
-- Activated: ${state.iterations.reduce((sum, i) => sum + i.klinesActivated.length, 0)}
+### K-nodes
+- Created: ${state.iterations.reduce((sum, i) => sum + i.knodesCreated.length, 0)}
+- Activated: ${state.iterations.reduce((sum, i) => sum + i.knodesActivated.length, 0)}
 `;
 
     if (state.finalSummary) {

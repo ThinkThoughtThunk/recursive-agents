@@ -2,12 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   parseTaskDecomposition,
   parseProgressEvaluation,
-  extractKLineInsights,
+  extractKNodeInsights,
 } from '../../src/coordinator/types.js';
 
 describe('Coordinator Types', () => {
   describe('parseTaskDecomposition', () => {
-    it('should parse valid JSON decomposition', () => {
+    it('should parse valid JSON decomposition with agents', () => {
       const output = `
 Here's my analysis of the task:
 
@@ -17,17 +17,24 @@ Here's my analysis of the task:
     {
       "id": "auth-setup",
       "description": "Set up authentication middleware",
-      "tags": ["auth", "middleware"],
+      "agent": "implementer",
       "dependencies": []
     },
     {
       "id": "jwt-tokens",
       "description": "Implement JWT token generation",
-      "tags": ["auth", "jwt"],
+      "agent": "implementer",
       "dependencies": ["auth-setup"]
     }
   ],
-  "approach": "Start with middleware, then add token logic"
+  "approach": "Start with middleware, then add token logic",
+  "agents": [
+    {
+      "name": "docs-writer",
+      "level": 2,
+      "description": "Update documentation for auth flows"
+    }
+  ]
 }
 \`\`\`
 
@@ -39,9 +46,16 @@ This approach prioritizes...
       expect(result).not.toBeNull();
       expect(result!.sub_goals).toHaveLength(2);
       expect(result!.sub_goals[0].id).toBe('auth-setup');
-      expect(result!.sub_goals[0].tags).toEqual(['auth', 'middleware']);
+      expect(result!.sub_goals[0].agent).toBe('implementer');
       expect(result!.sub_goals[1].dependencies).toEqual(['auth-setup']);
       expect(result!.approach).toBe('Start with middleware, then add token logic');
+      expect(result!.agents).toEqual([
+        {
+          name: 'docs-writer',
+          level: 2,
+          description: 'Update documentation for auth flows',
+        },
+      ]);
     });
 
     it('should handle missing optional fields', () => {
@@ -61,7 +75,7 @@ This approach prioritizes...
 
       expect(result).not.toBeNull();
       expect(result!.sub_goals[0].id).toBe('goal-1');
-      expect(result!.sub_goals[0].tags).toEqual([]);
+      expect(result!.sub_goals[0].agent).toBe('implementer');
       expect(result!.sub_goals[0].dependencies).toEqual([]);
       expect(result!.approach).toBe('');
     });
@@ -181,122 +195,71 @@ Based on my analysis:
     });
   });
 
-  describe('extractKLineInsights', () => {
-    it('should extract single K-line insight', () => {
+  describe('extractKNodeInsights', () => {
+    it('should extract single K-node insight', () => {
       const output = `
 I found an important insight:
 
-<kline>
-tags: [auth, tokens, race-condition]
+<knode>
+goal: Prevent token refresh race conditions
 insight: |
   Token refresh can fail silently when multiple requests
   trigger concurrent refreshes. Use a mutex to serialize.
-</kline>
+</knode>
 
 Continuing with implementation...
 `;
 
-      const insights = extractKLineInsights(output, 'test-agent');
+      const insights = extractKNodeInsights(output, 'test-agent');
 
       expect(insights).toHaveLength(1);
-      expect(insights[0].tags).toEqual(['auth', 'tokens', 'race-condition']);
+      expect(insights[0].goal).toBe('Prevent token refresh race conditions');
       expect(insights[0].insight).toContain('Token refresh can fail silently');
       expect(insights[0].createdBy).toBe('test-agent');
+      expect(insights[0].activeAgents).toEqual(['test-agent']);
     });
 
-    it('should extract multiple K-line insights', () => {
+    it('should extract multiple K-node insights', () => {
       const output = `
-<kline>
-tags: [api, error-handling]
+<knode>
+goal: Validate API responses
 insight: |
   Always check response status before parsing JSON.
-</kline>
+</knode>
 
 Some other content here.
 
-<kline>
-tags: [testing]
+<knode>
+goal: Stabilize tests
 insight: |
   Mock external APIs to avoid flaky tests.
-</kline>
+</knode>
 `;
 
-      const insights = extractKLineInsights(output, 'test-agent');
+      const insights = extractKNodeInsights(output, 'test-agent');
 
       expect(insights).toHaveLength(2);
-      expect(insights[0].tags).toContain('api');
-      expect(insights[1].tags).toContain('testing');
+      expect(insights[0].goal).toContain('Validate');
+      expect(insights[1].goal).toContain('Stabilize');
     });
 
-    it('should handle tags with quotes', () => {
+    it('should skip K-nodes with empty goal or insight', () => {
       const output = `
-<kline>
-tags: ["auth", "jwt"]
+<knode>
+goal:
 insight: |
-  Some insight here.
-</kline>
+  Missing goal.
+</knode>
+
+<knode>
+goal: Missing insight
+insight: |
+</knode>
 `;
 
-      const insights = extractKLineInsights(output, 'test-agent');
-
-      expect(insights).toHaveLength(1);
-      expect(insights[0].tags).toEqual(['auth', 'jwt']);
-    });
-
-    it('should handle single-quoted tags', () => {
-      const output = `
-<kline>
-tags: ['auth', 'security']
-insight: |
-  Important security consideration.
-</kline>
-`;
-
-      const insights = extractKLineInsights(output, 'test-agent');
-
-      expect(insights).toHaveLength(1);
-      expect(insights[0].tags).toEqual(['auth', 'security']);
-    });
-
-    it('should return empty array for no K-lines', () => {
-      const output = 'Just regular output with no K-line tags.';
-
-      const insights = extractKLineInsights(output, 'test-agent');
+      const insights = extractKNodeInsights(output, 'test-agent');
 
       expect(insights).toHaveLength(0);
-    });
-
-    it('should skip K-lines with empty tags or insight', () => {
-      const output = `
-<kline>
-tags: []
-insight: |
-  This has no tags.
-</kline>
-
-<kline>
-tags: [something]
-insight: |
-</kline>
-`;
-
-      const insights = extractKLineInsights(output, 'test-agent');
-
-      expect(insights).toHaveLength(0);
-    });
-
-    it('should handle insight without pipe character', () => {
-      const output = `
-<kline>
-tags: [simple]
-insight: A simple one-line insight.
-</kline>
-`;
-
-      const insights = extractKLineInsights(output, 'test-agent');
-
-      expect(insights).toHaveLength(1);
-      expect(insights[0].insight).toBe('A simple one-line insight.');
     });
   });
 });

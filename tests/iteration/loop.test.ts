@@ -38,8 +38,8 @@ function createMockIteration(
       next_focus: 'Continue',
       simplification_opportunities: [],
     },
-    klinesCreated: [],
-    klinesActivated: [],
+    knodesCreated: [],
+    knodesActivated: [],
     subGoalsWorked: [],
     estimatedCost: 0.5,
   };
@@ -201,12 +201,12 @@ describe('IterationLoop', () => {
       simplification_opportunities: [],
     };
 
-    loop.recordIteration(changes, evaluation, ['kline-1'], ['kline-2'], ['goal-1']);
+    loop.recordIteration(changes, evaluation, ['knode-1'], ['knode-2'], ['goal-1']);
 
     const state = loop.getState();
     expect(state.iterations).toHaveLength(1);
     expect(state.iterations[0].changes.linesAdded).toBe(10);
-    expect(state.iterations[0].klinesCreated).toEqual(['kline-1']);
+    expect(state.iterations[0].knodesCreated).toEqual(['knode-1']);
     expect(state.totalCost).toBeGreaterThan(0);
   });
 
@@ -306,8 +306,8 @@ describe('IterationLoop', () => {
     loop.recordIteration(
       { filesModified: ['a.ts'], linesAdded: 50, linesRemoved: 20, summary: 'First iteration' },
       { progress_percent: 50, is_complete: false, should_continue: true, rationale: '', next_focus: '', simplification_opportunities: [] },
-      ['kline-1'],
-      ['kline-2'],
+      ['knode-1'],
+      ['knode-2'],
       ['goal-1']
     );
 

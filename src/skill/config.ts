@@ -2,6 +2,8 @@
  * Configuration for the /recursively skill
  */
 
+import type { ProviderType } from '../integrations/provider.js';
+
 export interface RecursivelyConfig {
   /** Maximum number of iterations before stopping */
   maxIterations: number;
@@ -15,10 +17,10 @@ export interface RecursivelyConfig {
   /** Number of iterations to look back for convergence */
   convergenceLookback: number;
 
-  /** Auto-append promoted K-lines to AGENTS.md */
+  /** Auto-append promoted K-nodes to AGENTS.md */
   autoPromote: boolean;
 
-  /** Show detailed K-line activation logs */
+  /** Show detailed K-node activation logs */
   verbose: boolean;
 
   /** Plan decomposition without executing */
@@ -29,6 +31,12 @@ export interface RecursivelyConfig {
 
   /** The original task description from the user */
   task: string;
+
+  /** LLM provider to use */
+  provider: ProviderType;
+
+  /** Model to use with the provider */
+  providerModel?: string;
 }
 
 export const DEFAULT_CONFIG: Omit<RecursivelyConfig, 'projectRoot' | 'task'> = {
@@ -39,6 +47,7 @@ export const DEFAULT_CONFIG: Omit<RecursivelyConfig, 'projectRoot' | 'task'> = {
   autoPromote: false,
   verbose: false,
   dryRun: false,
+  provider: 'claude-code',
 };
 
 /**
@@ -51,8 +60,10 @@ export const DEFAULT_CONFIG: Omit<RecursivelyConfig, 'projectRoot' | 'task'> = {
  *   --max-cost <n>            Maximum cost in USD (default: 50)
  *   --convergence-threshold <n> Lines changed threshold (default: 10)
  *   --auto-promote            Auto-append to AGENTS.md
- *   --verbose                 Show detailed logs
+ *   --verbose                 Show detailed K-node activation logs
  *   --dry-run                 Plan only, don't execute
+ *   --provider <type>         LLM provider: claude-code, copilot, openai (default: claude-code)
+ *   --model <name>            Model to use with provider (e.g., gpt-codex-5.2)
  */
 export function parseArgs(
   args: string,
@@ -74,11 +85,11 @@ export function parseArgs(
   config.task = taskMatch[1].trim();
   const flagsStr = taskMatch[2] || '';
 
-  // Parse flags
-  const flagRegex = /--(\w+[-\w]*)\s*(?:(\d+)|(?!--))?/g;
+  // Parse flags with values (including string values)
+  const flagWithValueRegex = /--(\w+[-\w]*)\s+([^\s-][^\s]*)/g;
   let match;
 
-  while ((match = flagRegex.exec(flagsStr)) !== null) {
+  while ((match = flagWithValueRegex.exec(flagsStr)) !== null) {
     const flag = match[1];
     const value = match[2];
 
@@ -92,16 +103,26 @@ export function parseArgs(
       case 'convergence-threshold':
         config.convergenceThreshold = parseInt(value, 10) || DEFAULT_CONFIG.convergenceThreshold;
         break;
-      case 'auto-promote':
-        config.autoPromote = true;
+      case 'provider':
+        if (['claude-code', 'copilot', 'openai', 'custom'].includes(value)) {
+          config.provider = value as ProviderType;
+        }
         break;
-      case 'verbose':
-        config.verbose = true;
-        break;
-      case 'dry-run':
-        config.dryRun = true;
+      case 'model':
+        config.providerModel = value;
         break;
     }
+  }
+
+  // Parse boolean flags
+  if (flagsStr.includes('--auto-promote')) {
+    config.autoPromote = true;
+  }
+  if (flagsStr.includes('--verbose')) {
+    config.verbose = true;
+  }
+  if (flagsStr.includes('--dry-run')) {
+    config.dryRun = true;
   }
 
   if (!config.task) {

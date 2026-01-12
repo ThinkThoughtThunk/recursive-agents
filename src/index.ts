@@ -1,14 +1,14 @@
 /**
  * recursive-agents
  *
- * K-line based recursive agent library for LLM coding agents.
+ * K-node based recursive agent library for LLM coding agents.
  * Implements Minsky's K-line theory for persistent institutional memory.
  */
 
 // Types
 export * from './types/index.js';
 
-// K-line store
+// K-node store
 export * from './klines/index.js';
 
 // Activation scoring

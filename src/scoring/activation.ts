@@ -1,27 +1,36 @@
 /**
- * K-line Activation Scoring
+ * K-node Activation Scoring (V2 Architecture)
  *
- * Determines which K-lines to activate based on:
- * - Semantic similarity (50%) - placeholder for Phase 3
- * - Tag matching (30%)
- * - Historical success score (20%)
+ * Determines which K-nodes to activate based on:
+ * - Level band filtering (must match current agent's level)
+ * - Semantic similarity (40%)
+ * - Agent matching (30%)
+ * - Historical success score (30%)
+ *
+ * Implements Minsky's Level Band Principle:
+ * - K-nodes only activate for agents within their level band
+ * - Prevents over-generalization (too high) and over-specification (too low)
  */
 
 import type {
-  KLineIndexEntry,
+  KNodeIndexEntry,
   ActivationScore,
   ActivationContext,
-  ActivatedKLines,
+  ActivatedKNodes,
   ActivationWeights,
+  AgentHierarchy,
 } from '../types/kline.js';
-import { KLINE_DEFAULTS } from '../types/kline.js';
+import {
+  KNODE_DEFAULTS,
+  isWithinLevelBand,
+  getAgentLevel,
+} from '../types/kline.js';
 
 /**
  * Extract keywords from a task description
- * Simple tokenization and filtering for Phase 1
+ * Simple tokenization and filtering
  */
 export function extractKeywords(text: string): string[] {
-  // Common stop words to filter out
   const stopWords = new Set([
     'a', 'an', 'the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for',
     'of', 'with', 'by', 'from', 'as', 'is', 'was', 'are', 'were', 'been',
@@ -42,158 +51,228 @@ export function extractKeywords(text: string): string[] {
     .replace(/[^a-z0-9\s-]/g, ' ')
     .split(/\s+/)
     .filter((word) => word.length > 2 && !stopWords.has(word))
-    .filter((word, index, arr) => arr.indexOf(word) === index); // dedupe
+    .filter((word, index, arr) => arr.indexOf(word) === index);
 }
 
 /**
- * Calculate Jaccard similarity between two sets
+ * Calculate agent match score
+ *
+ * Returns 1.0 if current agent is in attached_agents
+ * Returns 0.5 if current agent is at same level as any attached agent
+ * Returns 0.0 otherwise
  */
-function jaccardSimilarity(setA: Set<string>, setB: Set<string>): number {
-  if (setA.size === 0 && setB.size === 0) {
+export function calculateAgentMatchScore(
+  currentAgent: string | undefined,
+  attachedAgents: string[],
+  hierarchy?: AgentHierarchy
+): number {
+  if (!currentAgent || attachedAgents.length === 0) {
     return 0;
   }
 
-  const intersection = new Set([...setA].filter((x) => setB.has(x)));
-  const union = new Set([...setA, ...setB]);
+  const currentAgentLower = currentAgent.toLowerCase();
 
-  return intersection.size / union.size;
-}
+  // Direct match
+  if (attachedAgents.map((a) => a.toLowerCase()).includes(currentAgentLower)) {
+    return 1.0;
+  }
 
-/**
- * Calculate tag match score between task keywords and K-line tags
- */
-export function calculateTagMatchScore(
-  taskKeywords: string[],
-  klineTags: string[]
-): number {
-  const taskSet = new Set(taskKeywords.map((k) => k.toLowerCase()));
-  const tagSet = new Set(klineTags.map((t) => t.toLowerCase()));
+  // Check for level similarity
+  const currentLevel = getAgentLevel(currentAgent, hierarchy);
+  for (const attached of attachedAgents) {
+    const attachedLevel = getAgentLevel(attached, hierarchy);
+    if (Math.abs(currentLevel - attachedLevel) <= 1) {
+      return 0.5; // Adjacent level
+    }
+  }
 
-  return jaccardSimilarity(taskSet, tagSet);
-}
-
-/**
- * Calculate semantic similarity score
- * Phase 1: Returns 0 (placeholder)
- * Phase 3: Will use embeddings
- */
-export function calculateSemanticScore(
-  _context: ActivationContext,
-  _klineEntry: KLineIndexEntry,
-  _klineContent?: string
-): number {
-  // Placeholder for Phase 3 implementation
-  // Will compute cosine similarity between task embedding and K-line embedding
   return 0;
 }
 
 /**
- * Score a single K-line for activation
+ * Get success score for a specific agent from K-node
  */
-export function scoreKLine(
-  entry: KLineIndexEntry,
+export function getAgentSuccessScore(
+  knode: KNodeIndexEntry,
+  currentAgent: string | undefined,
+  hierarchy?: AgentHierarchy
+): number {
+  if (!currentAgent) {
+    // Return average if no agent specified
+    const scores = Object.values(knode.agent_success);
+    return scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 0.5;
+  }
+
+  const agentLower = currentAgent.toLowerCase();
+
+  // Direct match
+  if (knode.agent_success[agentLower] !== undefined) {
+    return knode.agent_success[agentLower];
+  }
+
+  // Try to find similar agent
+  for (const [agent, score] of Object.entries(knode.agent_success)) {
+    if (getAgentLevel(agent, hierarchy) === getAgentLevel(currentAgent, hierarchy)) {
+      return score;
+    }
+  }
+
+  return KNODE_DEFAULTS.initialSuccessScore;
+}
+
+/**
+ * Score a single K-node for activation (V2)
+ */
+export function scoreKNode(
+  entry: KNodeIndexEntry,
   context: ActivationContext,
-  weights: ActivationWeights = KLINE_DEFAULTS.activationWeights
+  weights: ActivationWeights = KNODE_DEFAULTS.activationWeights,
+  precomputedSemanticScore?: number
 ): ActivationScore {
   // Calculate individual scores
-  const tagMatchScore = calculateTagMatchScore(context.taskKeywords, entry.tags);
-  const semanticScore = calculateSemanticScore(context, entry);
-  const successScore = entry.success_score;
+  const agentMatchScore = calculateAgentMatchScore(
+    context.currentAgent,
+    entry.attached_agents,
+    context.hierarchy
+  );
+  const semanticScore = precomputedSemanticScore ?? 0;
+  const successScore = getAgentSuccessScore(entry, context.currentAgent, context.hierarchy);
 
   // Weighted combination
   const totalScore =
     weights.semantic * semanticScore +
-    weights.tagMatch * tagMatchScore +
+    weights.agentMatch * agentMatchScore +
     weights.successScore * successScore;
 
   return {
-    kline: entry,
+    knode: entry,
     score: totalScore,
     breakdown: {
       semantic: semanticScore,
-      tagMatch: tagMatchScore,
+      agentMatch: agentMatchScore,
       successScore: successScore,
     },
   };
 }
 
 /**
- * Score and select K-lines for activation
+ * Filter K-nodes by level band (Level Band Principle)
  */
-export function selectKLinesForActivation(
-  entries: KLineIndexEntry[],
+export function filterByLevelBand(
+  entries: KNodeIndexEntry[],
+  currentLevel: number | undefined
+): { filtered: KNodeIndexEntry[]; excluded: number } {
+  if (currentLevel === undefined) {
+    return { filtered: entries, excluded: 0 };
+  }
+
+  const filtered = entries.filter((entry) =>
+    isWithinLevelBand(currentLevel, entry.level_band)
+  );
+
+  return {
+    filtered,
+    excluded: entries.length - filtered.length,
+  };
+}
+
+/**
+ * Score and select K-nodes for activation (V2)
+ */
+export function selectKNodesForActivation(
+  entries: KNodeIndexEntry[],
   context: ActivationContext,
   options: {
-    maxKLines?: number;
+    maxKNodes?: number;
     minScore?: number;
     weights?: ActivationWeights;
+    semanticScores?: Map<string, number>;
   } = {}
-): ActivatedKLines {
+): ActivatedKNodes {
   const {
-    maxKLines = KLINE_DEFAULTS.maxActivatedKLines,
-    minScore = KLINE_DEFAULTS.minActivationScore,
-    weights = KLINE_DEFAULTS.activationWeights,
+    maxKNodes = KNODE_DEFAULTS.maxActivatedKNodes,
+    minScore = KNODE_DEFAULTS.minActivationScore,
+    weights = KNODE_DEFAULTS.activationWeights,
+    semanticScores,
   } = options;
 
-  // Score all K-lines
-  const scores = entries.map((entry) => scoreKLine(entry, context, weights));
+  // Step 1: Filter by level band (Level Band Principle)
+  const { filtered, excluded } = filterByLevelBand(entries, context.currentLevel);
 
-  // Filter by minimum score and sort by total score descending
+  // Step 2: Score remaining K-nodes
+  const scores = filtered.map((entry) =>
+    scoreKNode(entry, context, weights, semanticScores?.get(entry.id))
+  );
+
+  // Step 3: Filter by minimum score and sort
   const qualified = scores
     .filter((s) => s.score >= minScore)
     .sort((a, b) => b.score - a.score);
 
-  // Take top N
-  const selected = qualified.slice(0, maxKLines);
+  // Step 4: Take top N
+  const selected = qualified.slice(0, maxKNodes);
 
   return {
     selected,
     totalConsidered: entries.length,
+    filteredByLevel: excluded,
     scoreThreshold: minScore,
-    maxKLines,
+    maxKNodes,
   };
 }
 
 /**
- * Create an activation context from a task description
+ * Create an activation context from a task description (V2)
  */
-export function createActivationContext(taskDescription: string): ActivationContext {
+export function createActivationContext(
+  taskDescription: string,
+  currentAgent?: string,
+  currentLevel?: number,
+  hierarchy?: AgentHierarchy
+): ActivationContext {
   return {
     taskDescription,
     taskKeywords: extractKeywords(taskDescription),
-    taskEmbedding: undefined, // Phase 3
+    currentAgent,
+    currentLevel: currentLevel ?? (currentAgent ? getAgentLevel(currentAgent, hierarchy) : undefined),
+    taskEmbedding: undefined,
+    hierarchy,
   };
 }
 
 /**
- * Activation scoring with boosted weights for Phase 1 (no semantic)
- *
- * Since semantic scoring is a placeholder in Phase 1, we redistribute
- * the weights to tag matching and success score.
+ * Weights with no semantic component (for when semantic scorer not available)
  */
-export const PHASE1_WEIGHTS: ActivationWeights = {
+export const V2_NO_SEMANTIC_WEIGHTS: ActivationWeights = {
   semantic: 0,
-  tagMatch: 0.7,
-  successScore: 0.3,
+  agentMatch: 0.5,
+  successScore: 0.5,
 };
 
 /**
- * Select K-lines using Phase 1 weights (tag-based only)
+ * Select K-nodes without semantic scoring
  */
-export function selectKLinesPhase1(
-  entries: KLineIndexEntry[],
+export function selectKNodesBasic(
+  entries: KNodeIndexEntry[],
   taskDescription: string,
+  currentAgent?: string,
   options: {
-    maxKLines?: number;
+    maxKNodes?: number;
     minScore?: number;
+    currentLevel?: number;
+    hierarchy?: AgentHierarchy;
   } = {}
-): ActivatedKLines {
-  const context = createActivationContext(taskDescription);
+): ActivatedKNodes {
+  const context = createActivationContext(
+    taskDescription,
+    currentAgent,
+    options.currentLevel,
+    options.hierarchy
+  );
 
-  return selectKLinesForActivation(entries, context, {
+  return selectKNodesForActivation(entries, context, {
     ...options,
-    weights: PHASE1_WEIGHTS,
-    // Lower threshold since we're missing semantic component
+    weights: V2_NO_SEMANTIC_WEIGHTS,
     minScore: options.minScore ?? 0.2,
   });
 }

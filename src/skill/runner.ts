@@ -2,7 +2,7 @@
  * Recursive Agent Runner
  *
  * Main orchestrator that ties together:
- * - K-line store and activation
+ * - K-node store and activation
  * - Coordinator agent for task decomposition
  * - Sub-agent spawning for sub-goals
  * - Iteration loop with convergence detection
@@ -14,12 +14,12 @@ import type {
   SubGoal,
   TaskDecomposition,
   ProgressEvaluation,
-  ExtractedKLineInsight,
+  ExtractedKNodeInsight,
 } from '../coordinator/types.js';
 import {
   parseTaskDecomposition,
   parseProgressEvaluation,
-  extractKLineInsights,
+  extractKNodeInsights,
 } from '../coordinator/types.js';
 import {
   COORDINATOR_SYSTEM_PROMPT,
@@ -32,7 +32,8 @@ import {
   type AgentExecutor,
   type GitOps,
 } from '../iteration/loop.js';
-import type { KLine } from '../types/kline.js';
+import type { KNode } from '../types/kline.js';
+import { appendKNodesToDoc } from '../integrations/agents-md.js';
 
 /**
  * Result of running /recursively
@@ -50,14 +51,14 @@ export interface RunResult {
   /** Approximate total cost */
   totalCost: number;
 
-  /** K-lines created during run */
-  klinesCreated: number;
+  /** K-nodes created during run */
+  knodesCreated: number;
 
-  /** K-lines promoted at end */
-  klinesPromoted: string[];
+  /** K-nodes promoted at end */
+  knodesPromoted: string[];
 
-  /** K-lines pruned at end */
-  klinesPruned: string[];
+  /** K-nodes pruned at end */
+  knodesPruned: string[];
 
   /** Any errors encountered */
   error?: string;
@@ -160,18 +161,18 @@ export class RecursiveRunner {
         this.loop.recordIteration(
           changes,
           iterationResult.evaluation,
-          iterationResult.klinesCreated,
-          iterationResult.klinesActivated,
+          iterationResult.knodesCreated,
+          iterationResult.knodesActivated,
           iterationResult.subGoalsWorked
         );
 
-        // Update K-line scores
+        // Update K-node scores
         const quality = this.loop.calculateIterationQuality(
           changes,
           iterationResult.evaluation
         );
-        await this.loop.updateKLineScores(
-          iterationResult.klinesActivated,
+        await this.loop.updateKNodeScores(
+          iterationResult.knodesActivated,
           quality
         );
 
@@ -201,9 +202,9 @@ export class RecursiveRunner {
         summary: `Run failed: ${errorMsg}`,
         iterations: this.loop.getState().iterations.length,
         totalCost: this.loop.getState().totalCost,
-        klinesCreated: 0,
-        klinesPromoted: [],
-        klinesPruned: [],
+        knodesCreated: 0,
+        knodesPromoted: [],
+        knodesPruned: [],
         error: errorMsg,
       };
     }
@@ -215,38 +216,27 @@ export class RecursiveRunner {
   private async runIteration(iterNum: number): Promise<{
     summary: string;
     evaluation: ProgressEvaluation;
-    klinesCreated: string[];
-    klinesActivated: string[];
+    knodesCreated: string[];
+    knodesActivated: string[];
     subGoalsWorked: string[];
   }> {
-    const state = this.loop.getState();
-    const allInsights: ExtractedKLineInsight[] = [];
-    const activatedKLineIds: string[] = [];
+    const allInsights: ExtractedKNodeInsight[] = [];
+    const activatedKNodeIds: string[] = [];
     const subGoalsWorked: string[] = [];
 
-    // Activate K-lines for coordinator
-    const coordinatorKLines = await this.loop.activateKLines(this.config.task);
-    activatedKLineIds.push(...coordinatorKLines.map((k) => k.id));
+    // Activate K-nodes for coordinator
+    const coordinatorKNodes = await this.loop.activateKNodes(this.config.task);
+    activatedKNodeIds.push(...coordinatorKNodes.map((k) => k.id));
 
-    if (this.config.verbose && coordinatorKLines.length > 0) {
+    if (this.config.verbose && coordinatorKNodes.length > 0) {
       this.output.verbose(
-        `Activated ${coordinatorKLines.length} K-lines for coordinator`
+        `Activated ${coordinatorKNodes.length} K-nodes for coordinator`
       );
     }
 
-    // First iteration: decompose task
-    if (iterNum === 1) {
-      const decomposition = await this.decomposeTask(coordinatorKLines);
-      this.loop.setDecomposition(decomposition);
-
-      // Extract any insights from decomposition
-      // (coordinator might note insights during planning)
-    }
-
-    const decomposition = state.decomposition;
-    if (!decomposition) {
-      throw new Error('No task decomposition available');
-    }
+    const decomposition = await this.planIteration(iterNum, coordinatorKNodes);
+    this.loop.setDecomposition(decomposition);
+    await this.loop.updateAgentHierarchy(decomposition.agents ?? []);
 
     // Execute sub-goals
     for (const subGoal of decomposition.sub_goals) {
@@ -267,21 +257,22 @@ export class RecursiveRunner {
         continue;
       }
 
-      // Activate K-lines for this sub-goal
-      const subGoalKLines = await this.loop.activateKLines(
+      // Activate K-nodes for this sub-goal
+      const subGoalKNodes = await this.loop.activateKNodes(
         subGoal.description,
-        subGoal.tags
+        subGoal.agent
       );
-      activatedKLineIds.push(...subGoalKLines.map((k) => k.id));
+      activatedKNodeIds.push(...subGoalKNodes.map((k) => k.id));
 
       // Execute sub-agent
-      const result = await this.executeSubGoal(subGoal, subGoalKLines);
+      const result = await this.executeSubGoal(subGoal, subGoalKNodes);
       subGoalsWorked.push(subGoal.id);
 
-      // Extract K-line insights from output
-      const insights = extractKLineInsights(
+      // Extract K-node insights from output
+      const insights = extractKNodeInsights(
         result.output,
-        `sub-agent:${subGoal.id}`
+        `sub-agent:${subGoal.id}`,
+        [subGoal.agent]
       );
       allInsights.push(...insights);
 
@@ -289,11 +280,11 @@ export class RecursiveRunner {
       subGoal.status = 'completed';
     }
 
-    // Create K-lines from extracted insights
-    const createdKLineIds = await this.loop.createKLinesFromInsights(allInsights);
+    // Create K-nodes from extracted insights
+    const createdKNodeIds = await this.loop.createKNodesFromInsights(allInsights);
 
-    if (createdKLineIds.length > 0) {
-      this.output.log(`Created ${createdKLineIds.length} new K-lines`);
+    if (createdKNodeIds.length > 0) {
+      this.output.log(`Created ${createdKNodeIds.length} new K-nodes`);
     }
 
     // Evaluate progress
@@ -302,25 +293,43 @@ export class RecursiveRunner {
     return {
       summary: evaluation.rationale,
       evaluation,
-      klinesCreated: createdKLineIds,
-      klinesActivated: [...new Set(activatedKLineIds)], // dedupe
+      knodesCreated: createdKNodeIds,
+      knodesActivated: [...new Set(activatedKNodeIds)], // dedupe
       subGoalsWorked,
     };
   }
 
   /**
-   * Decompose the task into sub-goals
+   * Plan sub-goals for the current iteration
    */
-  private async decomposeTask(
-    activatedKLines: KLine[]
+  private async planIteration(
+    iterNum: number,
+    activatedKNodes: KNode[]
   ): Promise<TaskDecomposition> {
+    const state = this.loop.getState();
+    const lastIteration = state.iterations[state.iterations.length - 1];
+    const previousProgress = lastIteration
+      ? {
+          percent: lastIteration.evaluation.progress_percent,
+          linesChanged:
+            lastIteration.changes.linesAdded + lastIteration.changes.linesRemoved,
+          summary: lastIteration.changes.summary,
+        }
+      : undefined;
+
     const prompt = buildTaskPrompt(
       this.config.task,
-      activatedKLines,
-      1 // First iteration
+      activatedKNodes,
+      iterNum,
+      previousProgress,
+      state.decomposition
     );
 
-    this.output.log('Decomposing task into sub-goals...');
+    this.output.log(
+      iterNum === 1
+        ? 'Decomposing task into sub-goals...'
+        : 'Delegating sub-goals for this iteration...'
+    );
 
     const output = await this.agentExecutor.execute(
       prompt,
@@ -339,7 +348,7 @@ export class RecursiveRunner {
           {
             id: 'main-goal',
             description: this.config.task,
-            tags: [],
+            agent: 'implementer',
             dependencies: [],
             status: 'pending',
           },
@@ -349,7 +358,7 @@ export class RecursiveRunner {
     }
 
     this.output.log(
-      `Decomposed into ${decomposition.sub_goals.length} sub-goals`
+      `Planned ${decomposition.sub_goals.length} sub-goal(s) for iteration ${iterNum}`
     );
 
     if (this.config.verbose) {
@@ -366,11 +375,11 @@ export class RecursiveRunner {
    */
   private async executeSubGoal(
     subGoal: SubGoal,
-    activatedKLines: KLine[]
+    activatedKNodes: KNode[]
   ): Promise<{ output: string }> {
     const prompt = buildSubAgentPrompt(
       subGoal,
-      activatedKLines,
+      activatedKNodes,
       this.config.task
     );
 
@@ -441,8 +450,8 @@ export class RecursiveRunner {
   private async dryRun(): Promise<RunResult> {
     this.output.log('DRY RUN: Decomposing task only');
 
-    const coordinatorKLines = await this.loop.activateKLines(this.config.task);
-    const decomposition = await this.decomposeTask(coordinatorKLines);
+    const coordinatorKNodes = await this.loop.activateKNodes(this.config.task);
+    const decomposition = await this.planIteration(1, coordinatorKNodes);
 
     let summary = `## Dry Run Results\n\n`;
     summary += `**Task:** ${this.config.task}\n\n`;
@@ -451,15 +460,13 @@ export class RecursiveRunner {
 
     for (const goal of decomposition.sub_goals) {
       summary += `- **${goal.id}**: ${goal.description}\n`;
-      if (goal.tags.length > 0) {
-        summary += `  Tags: ${goal.tags.join(', ')}\n`;
-      }
+      summary += `  Agent: ${goal.agent}\n`;
       if (goal.dependencies.length > 0) {
         summary += `  Dependencies: ${goal.dependencies.join(', ')}\n`;
       }
     }
 
-    summary += `\n**Activated K-lines:** ${coordinatorKLines.length}\n`;
+    summary += `\n**Activated K-nodes:** ${coordinatorKNodes.length}\n`;
 
     this.output.log(summary);
 
@@ -468,33 +475,33 @@ export class RecursiveRunner {
       summary,
       iterations: 0,
       totalCost: 0,
-      klinesCreated: 0,
-      klinesPromoted: [],
-      klinesPruned: [],
+      knodesCreated: 0,
+      knodesPromoted: [],
+      knodesPruned: [],
     };
   }
 
   /**
-   * Finalize the run: promote/prune K-lines, generate summary
+   * Finalize the run: promote/prune K-nodes, generate summary
    */
   private async finalize(): Promise<RunResult> {
     const state = this.loop.getState();
 
-    // Get promotable K-lines
-    const promotable = await this.loop.getPromotableKLines();
+    // Get promotable K-nodes
+    const promotable = await this.loop.getPromotableKNodes();
     const promotedIds = promotable.map((k) => k.id);
 
     if (promotedIds.length > 0) {
       this.output.log(
-        `Promoting ${promotedIds.length} high-value K-lines`
+        `Promoting ${promotedIds.length} high-value K-nodes`
       );
-      await this.loop.promoteKLines(promotedIds);
+      await this.loop.promoteKNodes(promotedIds);
     }
 
-    // Prune low-value K-lines
-    const prunedIds = await this.loop.pruneKLines();
+    // Prune low-value K-nodes
+    const prunedIds = await this.loop.pruneKNodes();
     if (prunedIds.length > 0) {
-      this.output.log(`Pruned ${prunedIds.length} low-value K-lines`);
+      this.output.log(`Pruned ${prunedIds.length} low-value K-nodes`);
     }
 
     // Generate summary
@@ -502,22 +509,42 @@ export class RecursiveRunner {
 
     // Add promoted insights to summary
     if (promotedIds.length > 0) {
-      this.output.log('\n### Promoted K-lines (consider adding to AGENTS.md)');
+      this.output.log('\n### Promoted K-nodes (consider adding to AGENTS.md)');
       for (const id of promotedIds) {
         this.output.log(`- ${id}`);
       }
     }
 
-    // Auto-promote to AGENTS.md if configured
+    // Auto-promote to CLAUDE.md/AGENTS.md if configured
     if (this.config.autoPromote && promotedIds.length > 0) {
-      // TODO: Implement AGENTS.md appending
-      this.output.log('Auto-promotion to AGENTS.md not yet implemented');
+      // Load full K-node content for promoted entries
+      const promotedKNodes: KNode[] = [];
+      for (const id of promotedIds) {
+        const knode = await this.loop.readKNode(id);
+        if (knode) {
+          promotedKNodes.push(knode);
+        }
+      }
+
+      if (promotedKNodes.length > 0) {
+        const result = await appendKNodesToDoc(
+          this.config.projectRoot,
+          promotedKNodes,
+          { createIfMissing: true, deduplicateById: true }
+        );
+
+        if (result.success && result.knodesAdded > 0) {
+          this.output.log(result.message);
+        } else if (!result.success) {
+          this.output.error(`Failed to auto-promote: ${result.message}`);
+        }
+      }
     }
 
     this.output.log(summary);
 
-    const totalKlinesCreated = state.iterations.reduce(
-      (sum, i) => sum + i.klinesCreated.length,
+    const totalKnodesCreated = state.iterations.reduce(
+      (sum, i) => sum + i.knodesCreated.length,
       0
     );
 
@@ -526,9 +553,9 @@ export class RecursiveRunner {
       summary,
       iterations: state.iterations.length,
       totalCost: state.totalCost,
-      klinesCreated: totalKlinesCreated,
-      klinesPromoted: promotedIds,
-      klinesPruned: prunedIds,
+      knodesCreated: totalKnodesCreated,
+      knodesPromoted: promotedIds,
+      knodesPruned: prunedIds,
     };
   }
 }

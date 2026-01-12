@@ -10,16 +10,16 @@ Current LLM coding agents operate in isolated sessions. Each interaction starts 
 
 ### The Vision
 
-Implement **K-lines (Knowledge lines)** from Minsky's cognitive architecture theory. When an agent solves a problem or has a valuable insight, it creates a K-line—a persistent memory artifact that captures the "mental state" that led to success. Future agents can activate relevant K-lines, priming themselves with proven approaches and accumulated wisdom.
+Implement **K-lines (Knowledge lines)** from Minsky's cognitive architecture theory. When an agent solves a problem or has a valuable insight, it creates a K-node—a persistent memory artifact that captures the "mental state" that led to success. Future agents can activate relevant K-nodes, priming themselves with proven approaches and accumulated wisdom.
 
 Combined with **recursive execution** (inspired by the "Ralph" pattern), agents iterate on the same task multiple times. Each iteration benefits from:
 1. Code produced by previous iterations
-2. K-lines created and refined across all iterations
+2. K-nodes created and refined across all iterations
 3. A coordinator that evaluates progress and guides simplification
 
 ### Core Principles
 
-1. **Simplicity Over Complexity**: The system rewards solutions that reduce code while maintaining functionality. K-lines that correlate with simplification are boosted.
+1. **Simplicity Over Complexity**: The system rewards solutions that reduce code while maintaining functionality. K-nodes that correlate with simplification are boosted.
 
 2. **Institutional Memory**: Insights persist beyond individual sessions, building a codebase-specific knowledge base.
 
@@ -29,108 +29,286 @@ Combined with **recursive execution** (inspired by the "Ralph" pattern), agents 
 
 ---
 
-## Architecture
+## Architecture (V2 - Based on Minsky's Theory)
 
-### K-line File Format
+This architecture more closely aligns with Minsky's original K-line theory, incorporating:
+- **K-nodes** vs **K-lines** distinction
+- **Level Band Principle** for activation scope
+- **K-Recursion Principle** for efficient memory
+- **P-pyramid / K-pyramid** parallel hierarchies
 
-**Format**: YAML with `.kline.yaml` extension
+### Key Concepts
+
+#### 1. Agents (P-Agents)
+
+**Problem-solving agents** that do actual work. In our LLM context:
+- `coordinator` (Level 5) - High-level task decomposition
+- `architect` (Level 4) - Architectural decisions, patterns
+- `implementer` (Level 3) - Core code implementation
+- `refactorer` (Level 3) - Simplification and cleanup
+- `debugger` (Level 2) - Bug investigation and fixes
+- `tester` (Level 2) - Test writing and validation
+- `formatter` (Level 1) - Low-level formatting, linting
+
+Agents form a **P-pyramid** (Problem pyramid) where:
+- Higher levels = more abstract goals
+- Lower levels = more concrete actions
+- Information flows UP (lower agents report to higher)
+
+#### 2. K-Nodes
+
+A **K-node** is created when a memorable event occurs (problem solved, insight gained). Each K-node:
+- Has an `id` and `content` (the insight itself)
+- Is linked to a **goal** (what was being achieved)
+- Has a **level** in the hierarchy
+- Contains a **K-line** (connections to active agents)
 
 ```yaml
-# .klines/insights/token-refresh-mutex.kline.yaml
-id: token-refresh-mutex-2024-01-11
-created: 2024-01-11T14:32:00Z
-created_by: sub-agent:auth-specialist
+# .klines/nodes/auth-token-mutex.knode.yaml
+id: auth-token-mutex-2024-01-12
+level: 2  # Mid-level (implementation detail)
+goal: "Prevent race conditions in token refresh"
+created_at: 2024-01-12T14:32:00Z
+created_by: debugger
 
-# Metrics for scoring
-activation_count: 0
-success_score: 0.0
-last_activated: null
-
-# What agents/approaches were active
-active_agents:
-  - "concurrency-analysis"
-  - "simplification"
-
-# Semantic relevance markers
-tags: ["auth", "tokens", "race-condition", "concurrency", "mutex"]
-concepts: ["concurrent requests", "refresh token", "lock pattern"]
-
-# The insight itself - injected into agent context when activated
 content: |
-  When debugging token refresh issues, check for race conditions first.
-  Multiple concurrent requests can invalidate each other's refresh attempts.
+  Token refresh can fail when multiple concurrent requests trigger
+  simultaneous refreshes. Use a mutex to serialize refresh attempts.
 
-  Simple solution: implement a mutex so only one refresh happens at a time,
-  other callers await that result. Avoid complex retry queues if a simple
-  lock suffices.
+kline:
+  # Agents that were active when this insight was gained
+  attached_agents:
+    - implementer
+    - debugger
 
-  Key files: src/auth/tokenManager.ts
+  # Level band: only connect to agents in this range
+  level_band:
+    min: 1  # Don't go too low (implementation details)
+    max: 3  # Don't go too high (architectural decisions)
+
+# Tracks successful activations per attached agent
+agent_success:
+  implementer: 0.85
+  debugger: 0.72
+
+# Activation metrics
+activation_count: 12
+last_activated: 2024-01-15T10:00:00Z
 ```
 
-### K-line Storage: Centralized
+#### 3. K-Lines
+
+A **K-line** is the "wire" that connects a K-node to multiple agents. When a K-node is activated:
+1. Its K-line "arouses" all attached agents
+2. But only those within the **level band** appropriate to the current goal
+3. This recreates a partial mental state conducive to solving similar problems
+
+#### 4. Level Band Principle
+
+**Critical insight**: K-lines should NOT attach to all active agents. They should span only a band of levels:
 
 ```
-project/
-├── .klines/
-│   ├── index.yaml              # Registry + metadata
-│   ├── insights/               # All K-line files
-│   │   ├── token-refresh-mutex.kline.yaml
-│   │   ├── api-error-handling.kline.yaml
-│   │   └── ...
-│   ├── promoted/               # High-value K-lines promoted at end-of-run
-│   │   └── terminal-command-fix.kline.yaml
-│   ├── archived/               # Pruned K-lines (before permanent deletion)
-│   └── embeddings.json         # Cached semantic embeddings
+Level 5: [Coordinator]        <- Don't attach here (would impose old goals)
+Level 4: [Architect]          <- Upper band limit
+Level 3: [Implementer]        <- ✓ Attach here
+Level 2: [Debugger/Tester]    <- ✓ Attach here
+Level 1: [Low-level details]  <- Lower band limit
+Level 0: [Syntax/tokens]      <- Don't attach here (too specific)
 ```
 
-**Index file structure**:
+**Why this matters**:
+- Attaching too HIGH would make us "hallucinate that the problem is already solved"
+- Attaching too LOW would "conceal the real details of the present problem"
+
+#### 5. K-Recursion Principle
+
+When creating a new K-node, we don't need to attach to ALL active P-agents. We can attach to **currently-active K-nodes**, which themselves link to relevant agents.
+
+This creates efficient memory chains:
+```
+New K-node → Active K-nodes → Their attached agents → ...
+```
+
+---
+
+## File Structure
+
+```
+.klines/
+├── index.yaml              # Registry of all K-nodes
+├── agents.yaml             # Agent definitions and hierarchy levels
+├── nodes/                  # K-node files
+│   ├── auth-token-mutex.knode.yaml
+│   └── api-retry-backoff.knode.yaml
+├── promoted/               # High-value K-nodes
+└── embeddings.json         # Semantic embeddings cache
+```
+
+### agents.yaml
 
 ```yaml
-# .klines/index.yaml
-version: 1
-last_updated: 2024-01-11T15:00:00Z
-total_runs: 0
+# Define the agent hierarchy
+levels:
+  5: [coordinator]
+  4: [architect, planner]
+  3: [implementer, refactorer]
+  2: [debugger, tester, reviewer]
+  1: [formatter, linter]
 
-klines:
-  - id: token-refresh-mutex-2024-01-11
-    path: insights/token-refresh-mutex.kline.yaml
-    tags: ["auth", "tokens", "race-condition"]
-    success_score: 0.85
-    activation_count: 12
+# Default level band for new K-nodes
+default_level_band:
+  min: 1
+  max: 4
 
-  - id: api-error-handling-2024-01-10
-    path: insights/api-error-handling.kline.yaml
-    tags: ["api", "errors", "resilience"]
-    success_score: 0.72
-    activation_count: 8
-
-pruning:
-  max_inactive_runs: 30
-  min_success_score: 0.2
-  max_activations_without_success: 10
+# Agent descriptions for semantic matching
+descriptions:
+  coordinator: "High-level task decomposition and progress evaluation"
+  implementer: "Core feature implementation and coding"
+  debugger: "Bug investigation, root cause analysis, fixes"
+  refactorer: "Code simplification, cleanup, architecture improvements"
+  tester: "Test writing, validation, coverage"
 ```
 
-### K-line Activation Scoring
+### K-node File Format
+
+```yaml
+id: string
+level: number                    # This K-node's level in hierarchy
+goal: string                     # What was being achieved
+created_at: string
+created_by: string               # Which agent created this
+
+content: string                  # The actual insight
+
+kline:
+  attached_agents: string[]      # P-agents aroused by this K-node
+  attached_knodes: string[]      # K-nodes aroused (K-recursion)
+  level_band:
+    min: number
+    max: number
+
+# Per-agent success tracking
+agent_success: Record<string, number>
+
+# Activation metrics
+activation_count: number
+last_activated: string | null
+```
+
+---
+
+## Activation Algorithm
+
+```python
+def activate_knodes(task_description: str, current_agent: str, current_level: int):
+    """
+    Activate relevant K-nodes for a task, respecting level bands.
+    """
+    # 1. Get all K-nodes
+    all_knodes = load_all_knodes()
+
+    # 2. Filter by level band
+    # Only consider K-nodes whose level band includes current_level
+    level_filtered = [
+        knode for knode in all_knodes
+        if knode.level_band.min <= current_level <= knode.level_band.max
+    ]
+
+    # 3. Filter by agent attachment
+    # Prefer K-nodes that were created with similar agents active
+    agent_filtered = [
+        knode for knode in level_filtered
+        if current_agent in knode.attached_agents
+        or has_semantic_overlap(current_agent, knode.attached_agents)
+    ]
+
+    # 4. Score by semantic similarity to task
+    scored = [
+        (knode, semantic_score(task_description, knode.content))
+        for knode in agent_filtered
+    ]
+
+    # 5. Weight by agent-specific success score
+    weighted = [
+        (knode, score * knode.agent_success.get(current_agent, 0.5))
+        for knode, score in scored
+    ]
+
+    # 6. Select top K-nodes
+    return select_top_n(weighted, n=5)
+```
+
+---
+
+## K-node Creation Algorithm
+
+```python
+def create_knode(insight: str, goal: str, active_agents: list, active_knodes: list):
+    """
+    Create a new K-node following Minsky's principles.
+    """
+    # 1. Determine level based on creating agent
+    creator_level = get_agent_level(active_agents[0])
+
+    # 2. Apply Level Band Principle
+    # Don't attach to agents too far above or below
+    level_band = {
+        'min': max(0, creator_level - 2),
+        'max': min(5, creator_level + 1)  # Asymmetric: reach down more than up
+    }
+
+    # 3. Filter active agents by level band (Level Band Principle)
+    attached_agents = [
+        agent for agent in active_agents
+        if level_band['min'] <= get_agent_level(agent) <= level_band['max']
+    ]
+
+    # 4. Apply K-Recursion Principle
+    # Attach to active K-nodes instead of all agents
+    attached_knodes = [
+        knode.id for knode in active_knodes
+        if knode.level >= level_band['min'] and knode.level <= level_band['max']
+    ]
+
+    return KNode(
+        id=generate_id(insight),
+        level=creator_level,
+        goal=goal,
+        content=insight,
+        kline={
+            'attached_agents': attached_agents,
+            'attached_knodes': attached_knodes,
+            'level_band': level_band
+        },
+        agent_success={agent: 0.5 for agent in attached_agents}
+    )
+```
+
+---
+
+## Activation Scoring
 
 **Formula**:
 ```
 ACTIVATION_SCORE =
-    (0.50 × semantic_similarity) +
-    (0.30 × tag_match_score) +
-    (0.20 × success_score)
+    (0.40 × semantic_similarity) +
+    (0.30 × agent_match_score) +
+    (0.30 × success_score)
 ```
 
 **Signals**:
 
 | Signal | Weight | Description |
 |--------|--------|-------------|
-| Semantic Similarity | 50% | Embedding similarity between task and K-line content/concepts |
-| Tag Matching | 30% | Jaccard similarity between task keywords and K-line tags |
-| Success Score | 20% | Historical correlation with positive outcomes |
+| Semantic Similarity | 40% | Embedding similarity between task and K-node content |
+| Agent Match | 30% | Whether current agent is in K-node's attached_agents |
+| Success Score | 30% | Agent-specific historical success correlation |
 
-**Selection**: Top 5-10 K-lines with score > 0.4 are activated.
+**Selection**: Top 5 K-nodes with score > 0.4 within the current level band are activated.
 
-### Success Score Calculation
+---
+
+## Success Score Calculation
 
 Success is measured by iteration quality:
 
@@ -142,75 +320,76 @@ iteration_quality =
     (0.25 × progress_score)             # Task completion progress
 ```
 
-K-line success scores update via exponential moving average:
+K-node success scores update per-agent via exponential moving average:
 ```
-new_score = 0.8 × old_score + 0.2 × iteration_quality
+new_score[agent] = 0.8 × old_score[agent] + 0.2 × iteration_quality
 ```
 
-### K-line Creation: "Aha" Moment Detection
+---
+
+## K-node Creation: "Aha" Moment Detection
 
 Agents mark insights explicitly:
 
 ```markdown
-<kline>
-tags: [relevant, tags, here]
+<knode>
+goal: What you were trying to achieve
 insight: |
   Your insight here. Focus on:
   - The problem you encountered
   - The simple solution you found
   - Why simpler alternatives work
-</kline>
+</knode>
 ```
 
-**Create K-lines when**:
+**Create K-nodes when**:
 - Solving a problem after struggling (especially if solution was simpler than expected)
 - Discovering a non-obvious gotcha or edge case
 - Finding that removing/simplifying code fixed an issue
 - Identifying a pattern applicable elsewhere
 - Learning codebase-specific conventions
 
-### Real-Time K-line Propagation
+---
 
-When a sub-agent creates a K-line:
-1. K-line is written to `.klines/insights/`
-2. Index is updated
-3. Coordinator is notified
-4. Relevant K-lines are injected into other active sub-agents
+## Integration with Coordinator
 
-### End-of-Run: Insight Promotion
+The coordinator now:
+1. Re-plans each iteration and delegates only the sub-goals that need work
+2. Declares which **agent** handles each sub-goal (and can introduce new agents)
+3. Updates the agent hierarchy when new definitions are provided
+4. Activates K-nodes using the hierarchy (level inferred from agents.yaml)
+5. Tracks success per agent, not just globally
 
-**Promotion criteria**:
-- `activation_count >= 3`
-- `success_score >= 0.7`
+```typescript
+interface AgentDefinition {
+  name: string;
+  level: number;
+  description?: string;
+}
 
-**Actions**:
-1. Copy promoted K-lines to `.klines/promoted/`
-2. Generate summary of key insights
-3. Optionally append to `AGENTS.md`
-4. Prune stale/unhelpful K-lines
+interface TaskDecomposition {
+  sub_goals: SubGoal[];
+  approach: string;
+  agents?: AgentDefinition[];
+}
 
-### K-line Pruning
+interface SubGoal {
+  id: string;
+  description: string;
+  agent: string;           // Which agent type handles this
+  dependencies: string[];
+}
 
-**Criteria**:
-- Inactive for 30+ runs
-- Success score below 0.2
-- Activated 10+ times without correlating to success
+// When spawning sub-agent:
+const activatedKNodes = await activateKNodes(
+  subGoal.description,
+  subGoal.agent        // Level inferred from hierarchy
+);
+```
 
-**Process**:
-1. Move to `.klines/archived/`
-2. After 5 more runs without reactivation, permanently delete
+---
 
-### Coordinator Agent
-
-**Responsibilities**:
-1. **Task Decomposition**: Break user prompt into sub-goals
-2. **K-line Management**: Activate relevant K-lines, propagate new ones
-3. **Iteration Control**: Track progress, detect convergence, decide completion
-4. **Quality Enforcement**: Prioritize simplification over accumulation
-
-**Convergence detection**: < 10 lines changed in last 3 iterations
-
-### System Architecture
+## System Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -226,59 +405,62 @@ When a sub-agent creates a K-line:
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                    Coordinator Agent                            │
+│                    Coordinator Agent (Level 5)                  │
 │                                                                 │
-│  • Loads high-value K-lines into own context                   │
-│  • Decomposes task → sub-goals                                 │
-│  • Spawns sub-agents with relevant K-lines                     │
-│  • Monitors progress, propagates new K-lines                   │
+│  • Loads agents.yaml for hierarchy info                        │
+│  • Decomposes task → sub-goals with agent assignments          │
+│  • Spawns sub-agents with level-band-filtered K-nodes          │
+│  • Monitors progress, propagates new K-nodes                   │
 │  • Evaluates: complete? simplify? continue?                    │
-│  • Creates architectural K-lines                               │
+│  • Creates architectural K-nodes                               │
 └─────────────────────────────────────────────────────────────────┘
                                 │
               ┌─────────────────┼─────────────────┐
               ▼                 ▼                 ▼
 ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
-│   Sub-Agent A    │  │   Sub-Agent B    │  │   Sub-Agent C    │
+│  Implementer     │  │   Debugger       │  │    Tester        │
+│   (Level 3)      │  │   (Level 2)      │  │   (Level 2)      │
 │                  │  │                  │  │                  │
 │ • Receives K-    │  │ • Receives K-    │  │ • Receives K-    │
-│   lines for its  │  │   lines for its  │  │   lines for its  │
-│   sub-goal       │  │   sub-goal       │  │   sub-goal       │
+│   nodes filtered │  │   nodes filtered │  │   nodes filtered │
+│   for level 3    │  │   for level 2    │  │   for level 2    │
 │ • Works on task  │  │ • Works on task  │  │ • Works on task  │
 │ • Creates K-     │  │ • Creates K-     │  │ • Creates K-     │
-│   lines on       │  │   lines on       │  │   lines on       │
-│   insight        │  │   insight        │  │   insight        │
+│   nodes with     │  │   nodes with     │  │   nodes with     │
+│   level bands    │  │   level bands    │  │   level bands    │
 └──────────────────┘  └──────────────────┘  └──────────────────┘
               │                 │                 │
               └─────────────────┼─────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                      K-line Store                               │
+│                      K-node Store                               │
 │                      (.klines/)                                 │
 │                                                                 │
 │  ┌─────────────┐  ┌─────────────────┐  ┌───────────────────┐   │
-│  │ index.yaml  │  │ insights/*.yaml │  │ promoted/*.yaml   │   │
+│  │ index.yaml  │  │ nodes/*.yaml    │  │ promoted/*.yaml   │   │
 │  └─────────────┘  └─────────────────┘  └───────────────────┘   │
 │                                                                 │
-│  • Activation scoring engine (semantic + tags + success)       │
-│  • Success score updates after each iteration                  │
-│  • Pruning of low-value K-lines                                │
-│  • Real-time propagation signals                               │
+│  • agents.yaml defines hierarchy                               │
+│  • Level-band filtered activation                              │
+│  • Per-agent success tracking                                  │
+│  • K-recursion chains to other K-nodes                         │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                     End-of-Run Processing                       │
 │                                                                 │
-│  • Identify promoted K-lines (high activation + success)       │
+│  • Identify promoted K-nodes (high activation + success)       │
 │  • Generate summary of key insights                            │
-│  • Optionally append to AGENTS.md                              │
-│  • Prune stale/unhelpful K-lines                               │
+│  • Optionally append to CLAUDE.md / AGENTS.md                  │
+│  • Prune stale/unhelpful K-nodes                               │
 │  • Output final report to user                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### Skill Invocation
+---
+
+## Skill Invocation
 
 **Command**:
 ```
@@ -292,43 +474,13 @@ When a sub-agent creates a K-line:
 | `--max-iterations` | 20 | Maximum iteration count |
 | `--max-cost` | 50 | Maximum cost in USD (approximate) |
 | `--convergence-threshold` | 10 | Lines changed to consider converged |
-| `--auto-promote` | false | Auto-append promoted K-lines to AGENTS.md |
-| `--verbose` | false | Show detailed K-line activation logs |
+| `--auto-promote` | false | Auto-append promoted K-nodes to CLAUDE.md |
+| `--verbose` | false | Show detailed K-node activation logs |
 | `--dry-run` | false | Plan decomposition without executing |
 
 ---
 
-## Implementation Phases
-
-### Phase 1: Core Infrastructure
-- K-line file operations (create, read, update, delete)
-- Index management
-- Basic activation scoring (tag matching only)
-
-### Phase 2: Skill & Iteration Loop
-- `/recursively` skill entry point
-- Coordinator agent prompt
-- Iteration loop with convergence detection
-- Sub-agent spawning via Task tool
-
-### Phase 3: Semantic Activation
-- Embedding generation for K-lines
-- Semantic similarity scoring
-- Combined scoring formula
-
-### Phase 4: Success Tracking & Refinement
-- Progress measurement between iterations
-- Success score updates
-- Pruning logic
-
-### Phase 5: End-of-Run & Promotion
-- K-line promotion logic
-- Summary generation
-- AGENTS.md integration
-
----
-
-## Current Implementation Status
+## Implementation Status
 
 ### Project Structure
 
@@ -343,18 +495,19 @@ recursive-agents/
 │   └── recursively.js              # CLI entry point
 ├── examples/
 │   ├── mock-run.ts                 # Full mock demo
-│   └── multi-iteration-demo.ts     # K-line accumulation demo
+│   └── multi-iteration-demo.ts     # K-node accumulation demo
 ├── src/
 │   ├── index.ts                    # Main exports
 │   ├── types/
 │   │   ├── index.ts
-│   │   └── kline.ts                # All type definitions
+│   │   └── kline.ts                # Type definitions (K-node structure)
 │   ├── klines/
 │   │   ├── index.ts
-│   │   └── store.ts                # K-line CRUD + index management
+│   │   └── store.ts                # K-node CRUD + index management
 │   ├── scoring/
 │   │   ├── index.ts
-│   │   └── activation.ts           # Tag-based activation scoring
+│   │   ├── activation.ts           # Level-band activation scoring
+│   │   └── embeddings.ts           # Semantic embeddings (TF-IDF)
 │   ├── skill/
 │   │   ├── index.ts
 │   │   ├── config.ts               # Argument parsing
@@ -362,7 +515,7 @@ recursive-agents/
 │   │   └── entry.ts                # Skill entry point + CLI
 │   ├── coordinator/
 │   │   ├── index.ts
-│   │   ├── prompts.ts              # Agent prompts
+│   │   ├── prompts.ts              # Agent prompts with level info
 │   │   └── types.ts                # Parsing utilities
 │   ├── iteration/
 │   │   ├── index.ts
@@ -370,29 +523,10 @@ recursive-agents/
 │   └── integrations/
 │       ├── index.ts
 │       ├── git.ts                  # Git change tracking
-│       └── claude-executor.ts      # Claude Code Task tool wrapper
+│       ├── claude-executor.ts      # Claude Code Task tool wrapper
+│       └── agents-md.ts            # CLAUDE.md/AGENTS.md integration
 └── tests/
-    ├── klines/store.test.ts        # 19 tests
-    ├── scoring/activation.test.ts  # 18 tests
-    ├── skill/config.test.ts        # 11 tests
-    ├── coordinator/types.test.ts   # 16 tests
-    └── iteration/loop.test.ts      # 15 tests
-
-Total: 79 passing tests
 ```
-
-### What's Working
-
-- **K-line Store**: Full CRUD operations, index management, promotion, archival, pruning
-- **Activation Scoring**: Tag-based matching with Jaccard similarity, success score weighting
-- **Config Parsing**: Full flag support for `/recursively` command
-- **Coordinator Prompts**: Task decomposition, sub-agent prompting, progress evaluation
-- **Type Parsing**: Extract task decomposition, progress evaluation, K-line insights from agent output
-- **Iteration Loop**: State management, convergence detection, quality calculation, summary generation
-- **Git Integration**: Change tracking via git diff
-- **Claude Code Executor**: TaskToolInvoker interface + simulated fallback
-- **CLI**: `node bin/recursively.js` or `npx recursively`
-- **Examples**: Mock demos for testing without Claude Code
 
 ### Running Examples
 
@@ -400,19 +534,22 @@ Total: 79 passing tests
 # Full mock run
 npm run example
 
-# K-line accumulation demo
+# K-node accumulation demo
 npm run example:multi
 
 # CLI dry run
 node bin/recursively.js '"Your task" --dry-run'
 ```
 
-### Next Steps
+---
 
-1. **Semantic Scoring**: Add embedding-based K-line activation (Phase 3)
-2. **AGENTS.md Integration**: Auto-append promoted insights (Phase 5)
-3. **Claude Code Skill Registration**: Hook into Claude Code's skill system
-4. **Real-world Testing**: Run on actual projects to validate K-line effectiveness
+## Benefits of V2 Architecture
+
+1. **Simpler mental model**: K-nodes attach to agents, not arbitrary tags
+2. **Better recall**: Level bands prevent over/under-generalization
+3. **Efficient memory**: K-recursion chains reduce redundancy
+4. **Agent-specific learning**: Success tracked per agent type
+5. **Hierarchical organization**: Mirrors how LLM agents actually work
 
 ---
 
@@ -420,4 +557,5 @@ node bin/recursively.js '"Your task" --dry-run'
 
 - Minsky, M. (1980). K-Lines: A Theory of Memory. Cognitive Science, 4(2), 117-133.
 - [K-line (artificial intelligence) - Wikipedia](https://en.wikipedia.org/wiki/K-line_(artificial_intelligence))
+- [K-Lines: A Theory of Memory - MIT](https://dspace.mit.edu/handle/1721.1/5739)
 - [Ralph Wiggum - Autonomous Loops for Claude Code](https://awesomeclaude.ai/ralph-wiggum)
