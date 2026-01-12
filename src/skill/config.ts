@@ -1,0 +1,112 @@
+/**
+ * Configuration for the /recursively skill
+ */
+
+export interface RecursivelyConfig {
+  /** Maximum number of iterations before stopping */
+  maxIterations: number;
+
+  /** Maximum cost in USD (approximate) */
+  maxCost: number;
+
+  /** Lines changed threshold for convergence detection */
+  convergenceThreshold: number;
+
+  /** Number of iterations to look back for convergence */
+  convergenceLookback: number;
+
+  /** Auto-append promoted K-lines to AGENTS.md */
+  autoPromote: boolean;
+
+  /** Show detailed K-line activation logs */
+  verbose: boolean;
+
+  /** Plan decomposition without executing */
+  dryRun: boolean;
+
+  /** Path to the project root (where .klines/ will be created) */
+  projectRoot: string;
+
+  /** The original task description from the user */
+  task: string;
+}
+
+export const DEFAULT_CONFIG: Omit<RecursivelyConfig, 'projectRoot' | 'task'> = {
+  maxIterations: 20,
+  maxCost: 50,
+  convergenceThreshold: 10,
+  convergenceLookback: 3,
+  autoPromote: false,
+  verbose: false,
+  dryRun: false,
+};
+
+/**
+ * Parse command line arguments for /recursively skill
+ *
+ * Usage: /recursively "task description" [--flags]
+ *
+ * Flags:
+ *   --max-iterations <n>       Maximum iterations (default: 20)
+ *   --max-cost <n>            Maximum cost in USD (default: 50)
+ *   --convergence-threshold <n> Lines changed threshold (default: 10)
+ *   --auto-promote            Auto-append to AGENTS.md
+ *   --verbose                 Show detailed logs
+ *   --dry-run                 Plan only, don't execute
+ */
+export function parseArgs(
+  args: string,
+  projectRoot: string
+): RecursivelyConfig {
+  const config: RecursivelyConfig = {
+    ...DEFAULT_CONFIG,
+    projectRoot,
+    task: '',
+  };
+
+  // Extract quoted task description
+  const taskMatch = args.match(/^["'](.+?)["']\s*(.*)$/s) || args.match(/^(\S+)\s*(.*)$/);
+
+  if (!taskMatch) {
+    throw new Error('Usage: /recursively "task description" [--flags]');
+  }
+
+  config.task = taskMatch[1].trim();
+  const flagsStr = taskMatch[2] || '';
+
+  // Parse flags
+  const flagRegex = /--(\w+[-\w]*)\s*(?:(\d+)|(?!--))?/g;
+  let match;
+
+  while ((match = flagRegex.exec(flagsStr)) !== null) {
+    const flag = match[1];
+    const value = match[2];
+
+    switch (flag) {
+      case 'max-iterations':
+        config.maxIterations = parseInt(value, 10) || DEFAULT_CONFIG.maxIterations;
+        break;
+      case 'max-cost':
+        config.maxCost = parseInt(value, 10) || DEFAULT_CONFIG.maxCost;
+        break;
+      case 'convergence-threshold':
+        config.convergenceThreshold = parseInt(value, 10) || DEFAULT_CONFIG.convergenceThreshold;
+        break;
+      case 'auto-promote':
+        config.autoPromote = true;
+        break;
+      case 'verbose':
+        config.verbose = true;
+        break;
+      case 'dry-run':
+        config.dryRun = true;
+        break;
+    }
+  }
+
+  if (!config.task) {
+    throw new Error('Task description is required');
+  }
+
+  return config;
+}

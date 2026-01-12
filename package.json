@@ -1,0 +1,43 @@
+{
+  "name": "recursive-agents",
+  "version": "0.1.0",
+  "description": "K-line based recursive agent library for LLM coding agents",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "recursively": "./bin/recursively.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "lint": "eslint src --ext .ts",
+    "clean": "rm -rf dist",
+    "example": "tsx examples/mock-run.ts",
+    "example:multi": "tsx examples/multi-iteration-demo.ts"
+  },
+  "keywords": [
+    "llm",
+    "agents",
+    "k-lines",
+    "minsky",
+    "recursive",
+    "autonomous"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "eslint": "^8.55.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.3.0",
+    "vitest": "^1.0.0"
+  },
+  "dependencies": {
+    "uuid": "^9.0.0",
+    "yaml": "^2.3.4"
+  }
+}
